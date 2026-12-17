@@ -149,6 +149,33 @@ jobs:
           buildozer --version
           java -version
 
+      - name: Patch buildozer (skip preview build-tools)
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import buildozer.targets.android as android
+
+          path = Path(android.__file__)
+          src = path.read_text(encoding="utf-8")
+          old = (
+              "            version = package_name.split(';')[1]\n"
+              "\n"
+              "            build_tools_versions.append(parse(version))"
+          )
+          new = (
+              "            version = package_name.split(';')[1]\n"
+              "            # skip preview/rc build-tools that sdkmanager --list lists but cannot install\n"
+              "            if any(tag in version.lower() for tag in ('rc', 'beta', 'alpha', 'preview')):\n"
+              "                continue\n"
+              "\n"
+              "            build_tools_versions.append(parse(version))"
+          )
+          if new not in src:
+              assert old in src, f"unexpected buildozer source: {path}"
+              path.write_text(src.replace(old, new), encoding="utf-8")
+          print("patched buildozer:", path)
+          PY
+
       - name: Cache buildozer toolchain and build artifacts
         uses: actions/cache@v4
         with:
@@ -173,15 +200,19 @@ jobs:
           p = Path("buildozer.log")
           lines = p.read_text(encoding="utf-8", errors="replace").splitlines() if p.is_file() else []
           keys = ("[ERROR]", "ERROR", "Error", "error:", "Exception", "Traceback", "failed", "Failed",
-                  "fatal:", "No such file", "not found", "Could not", "denied", "sdkmanager", "NDK")
+                  "fatal:", "No such file", "not found", "Could not", "denied", "Warning: Failed",
+                  "# Run", "# Command", "# Error code")
           picked = []
           for line in lines:
               s = line.strip()
               if not s or s.startswith(("CIR_", "GITHUB_", "RUNNER_", "ACTIONS_", "INPUT_", "PKG_", "LD_LIBRARY")):
                   continue
+              # 过滤 sdkmanager --list 的包清单行（形如 ndk;xx | 版本 | 描述 | 路径）
+              if s.count("|") >= 2:
+                  continue
               if any(k in s for k in keys):
                   picked.append(s)
-          summary = " | ".join(picked[-14:])[:1600] or "buildozer.log 未找到匹配错误行"
+          summary = " | ".join(picked[-12:])[:1600] or "buildozer.log 未找到匹配错误行"
           print("::error title=Buildozer failure summary::" + summary.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
           PY
 
