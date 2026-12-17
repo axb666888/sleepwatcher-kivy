@@ -2665,7 +2665,7 @@ class SleepWatcherApp(App):
         def _permission_result(ok, denied):
             Clock.schedule_once(lambda _dt: self._after_permissions(ok, denied), 0)
 
-        fg.request_runtime_permissions(_permission_result)
+        fg.request_runtime_permissions(_permission_result, config=self.store.config)
 
     def _after_permissions(self, ok: bool, denied: list):
         if self.controller.phase != "stopped":

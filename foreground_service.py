@@ -106,12 +106,20 @@ def required_permissions() -> list[str]:
     return required
 
 
-def core_permissions() -> list[str]:
+def core_permissions(config: Optional[dict] = None) -> list[str]:
+    """核心权限按实际启用的采集源裁剪：只开视频时不索要麦克风权限。"""
     perms = _permission_constants()
-    return [perms["RECORD_AUDIO"], perms["CAMERA"]]
+    cfg = config or {}
+    out = []
+    if cfg.get("enable_audio", True):
+        out.append(perms["RECORD_AUDIO"])
+    if cfg.get("enable_video", True):
+        out.append(perms["CAMERA"])
+    return out or [perms["RECORD_AUDIO"]]
 
 
-def request_runtime_permissions(callback: Callable[[bool, list[str]], None]) -> None:
+def request_runtime_permissions(callback: Callable[[bool, list[str]], None],
+                               config: Optional[dict] = None) -> None:
     """分组串行申请权限：先核心（录音/相机），再可选（通知/媒体）。
 
     一次性弹 6+ 个权限框会让部分 ROM 在授权回调期间重启/杀掉 Activity；
@@ -133,7 +141,7 @@ def request_runtime_permissions(callback: Callable[[bool, list[str]], None]) -> 
         return
     _pending_permission_callbacks.append(callback)
 
-    core = core_permissions()
+    core = core_permissions(config)
     optional = [p for p in required_permissions() if p not in core]
     state = {"denied": [], "core_ok": True}
 

@@ -68,6 +68,17 @@ def test_new_config_keys_and_ui_contract():
     assert "warmup_camera_bridge" in main_text
 
 
+def test_core_permissions_follow_enabled_sources():
+    import foreground_service as fg
+
+    audio_only = fg.core_permissions({"enable_audio": True, "enable_video": False})
+    video_only = fg.core_permissions({"enable_audio": False, "enable_video": True})
+    assert len(audio_only) == 1 and len(video_only) == 1
+    assert audio_only[0] != video_only[0]
+    assert len(fg.core_permissions({"enable_audio": False, "enable_video": False})) == 1
+    assert fg.required_permissions()[:2] == fg.core_permissions()
+
+
 def test_normalize_event_keeps_video_media_path():
     ev = event_engine.normalize_event({
         "id": "e1", "type": "snore", "start_ts": 1.0, "end_ts": 2.0,
