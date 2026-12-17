@@ -243,6 +243,9 @@ def build_continuous_encode_command(ffmpeg_bin: str, audio_port: int, output_pat
     # 视频是突发写入的 MJPEG：用 wallclock 记录真实采集间隔，FFmpeg 会把首帧归一到 0。
     audio_args = [
         "-f", "s16le", "-ar", str(SAMPLE_RATE), "-ac", "1",
+        # PCM 参数已由 -f/-ar/-ac 决定，无需探测等待：避免 FFmpeg 为音频探测长时间阻塞，
+        # 导致多路输入启动顺序下视频输入暂时不被消费。
+        "-probesize", "32", "-analyzeduration", "0",
         "-thread_queue_size", "1024",
         "-i", f"tcp://127.0.0.1:{int(audio_port)}",
     ]
@@ -621,12 +624,13 @@ class ContinuousRecorder:
 
         self._proc: Optional[subprocess.Popen] = None
         self._stdin = None
-        self._video_write_lock = threading.Lock()
         self._log_handle = None
         self._audio_server: Optional[socket.socket] = None
         self._audio_conn: Optional[socket.socket] = None
         self._audio_queue: Optional[queue.Queue] = None
         self._audio_thread: Optional[threading.Thread] = None
+        self._video_queue: Optional[queue.Queue] = None
+        self._video_thread: Optional[threading.Thread] = None
         self._rel_path: Optional[str] = None
         self._abs_path: Optional[Path] = None
         self._tmp_output: Optional[Path] = None
@@ -650,6 +654,8 @@ class ContinuousRecorder:
             self._prestart_bytes = 0
             self._frame_count = 0
             self._audio_bytes = 0
+            self._video_queue = None
+            self._video_thread = None
 
     def _report_error(self, message: str, once: bool = False):
         if once and self._error_reported:
@@ -765,13 +771,35 @@ class ContinuousRecorder:
             name="ffmpeg-audio-writer", daemon=True,
         )
         self._audio_thread.start()
+        video_queue: "queue.Queue[Optional[bytes]]" = queue.Queue(maxsize=600)
+        self._video_queue = video_queue
+        self._video_thread = threading.Thread(
+            target=self._video_writer_loop, args=(proc.stdin, video_queue),
+            name="ffmpeg-video-writer", daemon=True,
+        )
+        self._video_thread.start()
+
+    def _video_writer_loop(self, stdin, video_queue: "queue.Queue[Optional[bytes]]"):
+        """独立线程向 FFmpeg pipe:0 写 MJPEG，避免管道背压卡住采集与音频转发线程。"""
+        try:
+            while True:
+                item = video_queue.get()
+                if item is None:
+                    break
+                stdin.write(item)
+                stdin.flush()
+        except Exception as exc:
+            with self._lock:
+                if self._active and not self._failed:
+                    self._failed = True
+                    self._report_error(f"FFmpeg 视频通道异常: {exc}", once=True)
 
     def _audio_writer_loop(self, server: socket.socket, audio_queue: "queue.Queue[Optional[bytes]]"):
         conn = None
         try:
             conn, _addr = server.accept()
             conn.settimeout(10.0)
-            # 不能在持有 self._lock 的情况下等待主线程写字幕/视频管道：
+            # 不能在持有 self._lock 的情况下等待主线程写视频管道：
             # FFmpeg 打开第二路输入时需要立即读到音频数据，这里阻塞会导致双向等待。
             self._audio_conn = conn
             while True:
@@ -854,19 +882,23 @@ class ContinuousRecorder:
             if not self._ensure_started(ts_start, has_video=True):
                 return
         with self._lock:
-            if not self._started or not self._video_enabled or self._failed or self._stdin is None:
+            if not self._started or not self._video_enabled or self._failed:
                 return
-            stdin = self._stdin
-        # 写管道可能因为 FFmpeg 尚未读完输入而阻塞（背压），必须放在 self._lock 之外：
-        # 持锁写管道会让音频转发线程拿不到锁、FFmpeg 拿不到音频数据，在 Linux 下形成死锁。
-        with self._video_write_lock:
+            video_queue = self._video_queue
+        if video_queue is None:
+            return
+        # 只入队，不直接写管道：FFmpeg 启动探测或编码背压时，采集/音频线程仍可继续供数，
+        # 避免“写视频管道阻塞 -> 音频断供 -> FFmpeg 卡在音频探测”的双向等待（Linux FFmpeg 4.4 易触发）。
+        try:
+            video_queue.put_nowait(jpeg)
+        except queue.Full:
             try:
-                stdin.write(jpeg)
-                stdin.flush()
-            except (BrokenPipeError, OSError, ValueError) as exc:
-                with self._lock:
-                    self._failed = True
-                    self._report_error(f"FFmpeg 视频通道异常: {exc}", once=True)
+                video_queue.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                video_queue.put_nowait(jpeg)
+            except queue.Full:
                 return
         with self._lock:
             self._frame_count += 1
@@ -890,6 +922,7 @@ class ContinuousRecorder:
             self._active = False
             started = self._started
             proc, stdin, audio_queue, audio_thread = self._proc, self._stdin, self._audio_queue, self._audio_thread
+            video_queue, video_thread = self._video_queue, self._video_thread
             failed = self._failed
         if not started:
             self._cleanup_failed_resources()
@@ -902,6 +935,21 @@ class ContinuousRecorder:
                 audio_queue.put(None)
             except Exception:
                 pass
+        if video_queue is not None:
+            try:
+                video_queue.put_nowait(None)
+            except queue.Full:
+                try:
+                    video_queue.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    video_queue.put_nowait(None)
+                except queue.Full:
+                    pass
+        # 先让视频写线程把已入队的帧刷进管道，再关闭 stdin EOF
+        if video_thread is not None and video_thread is not threading.current_thread():
+            video_thread.join(timeout=5.0)
         if stdin is not None:
             try:
                 stdin.close()
@@ -970,6 +1018,8 @@ class ContinuousRecorder:
         self._stdin = None
         self._audio_queue = None
         self._audio_thread = None
+        self._video_queue = None
+        self._video_thread = None
 
         tmp_output, abs_path, rel_path = self._tmp_output, self._abs_path, self._rel_path
         self._tmp_output = None
