@@ -62,6 +62,36 @@ jobs:
           print("::error title=Pytest failure summary::" + summary.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
           PY
 
+      - name: Diagnose hang
+        if: failure()
+        run: |
+          python - <<'PY' || true
+          import glob, os, subprocess
+          from pathlib import Path
+          parts = []
+          try:
+              out = subprocess.run(["ps", "-eLo", "pid,tid,stat,wchan:24,comm"], capture_output=True, text=True, timeout=10).stdout
+              for line in out.splitlines():
+                  if "ffmpeg" in line:
+                      parts.append("PS:" + " ".join(line.split()))
+          except Exception as exc:
+              parts.append(f"ps_err:{exc}")
+          for pat in ("/tmp/pytest-of-*/pytest-*/**/logs/ffmpeg_*.log", "/tmp/pytest-of-*/**/logs/ffmpeg_*.log"):
+              for f in glob.glob(pat, recursive=True)[:3]:
+                  try:
+                      txt = Path(f).read_text(encoding="utf-8", errors="replace").strip().replace("\n", " / ")
+                      parts.append("LOG(" + Path(f).name + "):" + txt[-700:])
+                  except Exception as exc:
+                      parts.append(f"log_err:{exc}")
+          for d in glob.glob("/tmp/pytest-of-*/pytest-*/*continuous*")[:2]:
+              try:
+                  parts.append("DIR:" + d + ":" + ",".join(sorted(os.listdir(d))))
+              except Exception:
+                  pass
+          msg = (" || ".join(parts) or "no ffmpeg process/log found")[:1500]
+          print("::error title=Hang diagnostics::" + msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
+          PY
+
       - name: Upload pytest log
         if: always()
         uses: actions/upload-artifact@v4
