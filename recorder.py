@@ -19,6 +19,7 @@ import math
 import os
 import queue
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -884,7 +885,9 @@ class ContinuousRecorder:
         if not started:
             self._cleanup_failed_resources()
             return None
-        # 通知音频线程收尾，再关闭视频管道
+        # 先通知音频线程收尾、关闭视频管道 EOF；部分 FFmpeg（如 Ubuntu 22.04 的 4.4）
+        # 在音视频双输入时对 TCP 半关闭/管道 EOF 的收尾较慢，会滞留在写尾阶段不退出。
+        # 主动关闭音频连接并限时等待，避免 stop_session 被单个进程拖住整个停止流程。
         if audio_queue is not None:
             try:
                 audio_queue.put(None)
@@ -896,22 +899,46 @@ class ContinuousRecorder:
             except Exception:
                 pass
         if audio_thread is not None:
-            audio_thread.join(timeout=8.0)
+            audio_thread.join(timeout=3.0)
+        conn = self._audio_conn
+        if conn is not None:
+            self._audio_conn = None
+            try:
+                conn.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            try:
+                conn.close()
+            except OSError:
+                pass
+        server = self._audio_server
+        if server is not None:
+            self._audio_server = None
+            try:
+                server.close()
+            except OSError:
+                pass
         returncode = None
         if proc is not None:
             try:
-                returncode = proc.wait(timeout=FFMPEG_TIMEOUT_SECONDS)
+                returncode = proc.wait(timeout=8.0)
             except subprocess.TimeoutExpired:
                 try:
-                    proc.terminate()
+                    # 发送 SIGINT：FFmpeg 会走正常收尾流程写完 WebM 尾部（Windows 用 terminate）
+                    if os.name == "nt":
+                        proc.terminate()
+                    else:
+                        proc.send_signal(signal.SIGINT)
                     returncode = proc.wait(timeout=5.0)
                 except Exception:
                     try:
                         proc.kill()
-                        proc.wait(timeout=3.0)
+                        returncode = proc.wait(timeout=3.0)
                     except Exception:
-                        pass
-                failed = True
+                        returncode = None
+                # SIGINT 正常收尾时 FFmpeg 退出码可能为 255 / -2，只要输出文件完整即视为成功
+                if returncode not in (0, 255, -2):
+                    failed = True
         log_handle, self._log_handle = self._log_handle, None
         if log_handle is not None:
             try:

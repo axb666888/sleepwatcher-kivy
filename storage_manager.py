@@ -701,7 +701,8 @@ class StorageManager:
         with self._lock:
             if not self.data_dir.is_dir():
                 return removed
-            for entry in list(self.data_dir.iterdir()):
+            # 按日期名排序遍历，保证返回值顺序与文件系统实现（ext4/NTFS）无关
+            for entry in sorted(self.data_dir.iterdir(), key=lambda p: p.name):
                 if not entry.is_dir() or not _valid_date_str(entry.name):
                     continue
                 try:
@@ -715,7 +716,7 @@ class StorageManager:
                     removed.append(entry.name)
                 except OSError:
                     continue
-        return removed
+        return sorted(removed)
 
     def stats(self) -> dict:
         app_used = 0

@@ -44,7 +44,7 @@ jobs:
           set -o pipefail
           timeout --signal=ABRT 240s \
             python -u -X faulthandler -m pytest -vv -q \
-            --timeout=30 --timeout-method=signal 2>&1 | tee pytest.log
+            --timeout=30 --timeout-method=thread 2>&1 | tee pytest.log
 
       - name: Upload pytest log
         if: always()
