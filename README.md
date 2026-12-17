@@ -7,7 +7,7 @@ Android 本地离线睡眠监测 App（Python 3.11 + Kivy + 本地 TFLite + whis
 
 ## 功能清单
 
-- **采集**：麦克风 16 kHz 流式 PCM、摄像头低帧率（7 fps）预览 + 低光 gamma 增强；音频/视频使用同一系统时钟打时间戳。Android 摄像头走 `ci/recipes/camerabridge` 的 `CameraBridge.java`（Camera2 + `ImageReader` 拿 YUV_420_888 → NV21），由 `camera_bridge.py` 转成 BGR 帧，绕过 p4a OpenCV 无 java bindings 的 videoio。
+- **采集**：麦克风 16 kHz 流式 PCM、摄像头低帧率（7 fps）预览 + 低光 gamma 增强；音频/视频使用同一系统时钟打时间戳。Android 摄像头走 `ci/recipes/camerabridge` 的 `CameraBridge.java`（Camera2 + `ImageReader` 拿 YUV_420_888 → NV21），由 `camera_bridge.py` 转成 BGR 帧并按 `SENSOR_ORIENTATION` 与屏幕旋转做方向补偿，绕过 p4a OpenCV 无 java bindings 的 videoio。设置页可分别开关「音频监测」「视频监测」「保存视频片段」，只开一路时另一路不启动。
 - **10 秒环境校准**：启动监测前采集环境底噪，计算噪声门限用于降噪与降低误报；校准期间不产生事件、不写媒体。
 - **音频 AI 管线**：
   - CED-tiny TFLite 4 分类（`silence / noise / snore / speech`），置信阈值可调（默认 0.6）；缺失模型时降级为频谱/周期性启发式。
@@ -16,12 +16,12 @@ Android 本地离线睡眠监测 App（Python 3.11 + Kivy + 本地 TFLite + whis
 - **视频动作管线**：Pose TFLite 33 关键点（缺失时帧差备用）→ 关键点位移**中位数** ×100 作为动作分数 → 连续 3 帧 ≥ 阈值（默认 12.0）判定「体动 / 翻身」，过滤单点抖动。
 - **事件引擎**：同类型重叠或间隔 ≤ `min_event_gap_seconds` 的检测合并、去抖动；不同类型（如同时打鼾+翻身）独立；统一 JSON 字段（起止时间戳、类型、置信度、媒体路径、梦话文本）。
 - **双录制模式（单选）**：
-  - **模式 A · 事件触发**：音频/视频内存环形预缓冲（1~5s 可配）→ 事件触发后写出「预缓冲 + 触发后 5s」独立 `.webm`（VP8 + Opus），安静时不写视频。**无 FFmpeg 时自动降级为纯 Python WAV**：每个事件写一条 16kHz/单声道/PCM16 `.wav` 并回填 `media_path`，不依赖任何外部二进制。
+  - **模式 A · 事件触发**：音频/视频内存环形预缓冲（1~5s 可配）→ 事件触发后写出「预缓冲 + 触发后 5s」独立 `.webm`（VP8 + Opus），安静时不写视频。**无 FFmpeg 时自动降级为纯 Python WAV**：每个事件写一条 16kHz/单声道/PCM16 `.wav` 并回填 `media_path`。**开启「保存视频片段」时**同一事件的 JPEG 帧另行封装为纯 Python 的 MJPEG/AVI（`video_clips.py` 手写 RIFF/AVI 容器），回填 `video_media_path`，不依赖任何外部二进制；可在报告页点「视频」回放、导出与删除。
   - **模式 B · 整夜连续**：单个 FFmpeg 进程持续写一条 `.webm`（视频 MJPEG 走 stdin、音频 PCM 走 `127.0.0.1` 临时 TCP，两路使用一致的起始时间轴）；事件只写入 JSON 标记，不切分视频。**无 FFmpeg 时降级为一条连续 WAV**。报告页按扩展名自动选择后端：`.webm` 走 Kivy core video（ffpyplayer 纹理），`.wav` 走 `audio_player.py` 的独立音频后端（Android 用 `android.media.MediaPlayer`，桌面/降级用 Kivy SDL2），并绘制真实 WAV 波形与播放进度。
 - **存储管理**：App 私有目录按 `data/YYYY-MM-DD/` 存放 `events.json` 与 `clips/`；原子写入；损坏元数据自动隔离（`events.corrupt.*.json`）；可关闭媒体保存；自动清理（3/7/14/30 天或关闭）；剩余空间预估；可用空间低于 80 MB 时自动停止并提示。
 - **四个页面**：
   1. 监测主页：状态/模式/统计 → 摄像头预览 → 滚动波形 + 体动曲线 + 时间标尺 → 横向时间轴色块 → 灵敏度滑块 → 开始/停止、报告、设置。
-  2. 报告 & 回放：摘要卡片、自绘播放器（视频纹理 / WAV 波形）、带彩色事件标记的进度条（点击标记/色块跳转）、事件列表（勾选、置信度、转写文本、回放）、导出 CSV、导出选中媒体。
+  2. 报告 & 回放：摘要卡片、自绘播放器（视频纹理 / WAV 波形）、带彩色事件标记的进度条（点击标记/色块跳转）、事件列表（勾选、置信度、转写文本、音频回放/视频回放）、导出 CSV、导出选中媒体、**删除选中事件及关联媒体**（二次确认）。
   3. 历史记录：日期卡片列表 + 近 7 天打鼾/翻身频次折线图。
   4. 设置：默认模式、预缓冲、最小事件间隔、自动清理、梦话转写/媒体保存开关、存储占用与清理、权限入口、忽略电池优化、保活风险提示、免责声明。
 - **Android 适配**：动态申请录音/相机/媒体/通知权限；`monitor` 前台服务常驻通知（`foregroundServiceType=microphone|camera`）；PARTIAL_WAKE_LOCK；忽略电池优化与系统应用设置跳转；厂商省电策略风险提示。
@@ -40,6 +40,7 @@ sleepwatcher/
 ├── recorder.py                 # 环形缓冲、FFmpeg 片段/连续录制、故障降级
 ├── storage_manager.py          # 配置、数据目录、指数/导出、清理、回放计划
 ├── audio_player.py             # WAV 音频回放后端与波形包络（Android MediaPlayer / Kivy SDL2）
+├── video_clips.py               # 纯 Python MJPEG/AVI 事件视频片段写入
 ├── ui/{monitor,report,history,settings}.kv
 ├── assets/
 │   ├── icon.png                # 应用图标
@@ -48,7 +49,7 @@ sleepwatcher/
 │   ├── whisper/                # ggml-tiny-q5_1.bin（需自行放入）
 │   ├── ffmpeg-android/arm64-v8a/  # libffmpeg.so, libwhisper.so（需自行放入）
 │   └── fonts/                  # 内置 Noto Sans SC 字体 + OFL 许可证
-├── tests/                      # 95 个 pytest 用例（存储/事件/管线/FFmpeg 录制/WAV 回放/Camera2 桥接/Android 契约/CI）
+├── tests/                      # 106 个 pytest 用例（存储/事件/管线/FFmpeg 录制/WAV 回放/视频片段/删除/方向/Camera2/Android 契约/CI）
 ├── config.yaml
 ├── requirements.txt            # PC 依赖
 ├── buildozer.spec              # Android 打包配置
@@ -71,7 +72,7 @@ cd sleepwatcher
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 pip install pytest
-python -m pytest -q            # 95 passed
+python -m pytest -q            # 106 passed
 python main.py                 # 启动桌面窗口调试
 ```
 
@@ -186,8 +187,8 @@ adb install -r bin/sleepwatcherapp-1.0.0-arm64-v8a-debug.apk
 3. **录制模式**：在设置中分别测试「事件触发」「整夜连续」，各完成一次包含至少 1 个事件的短监测；报告页应分别为独立片段或单条长视频，事件列表与进度条标记可用。
 4. **可视化**：校准后对麦克风说话/拍手，波形实时滚动；缓慢起身/翻身（摄像头对准床面），绿色体动曲线变化并在连续 3 帧超阈值时出现绿色 `翻身` 色块；静音时事件不误触发。
 5. **事件识别**：播放鼾声音频或真实打鼾应标记红色 `打鼾`；清醒说一句短话（模拟梦话）应显示蓝色 `梦话` 与转写文字（需 whisper 资产）；移动身体产生绿色 `翻身`。没有模型时底部会显示「备用模式」。
-6. **回放**：报告页点播放/暂停、拖动进度条、点击彩色标记或时间轴色块应跳转到对应片段/时间；WAV 片段应显示波形并随播放高亮，能真正听到录到的声音；模式 A 可在事件列表切换不同片段；模式 B 顶部提示「整夜连续录制…」。
-7. **清理/导出**：设置中切换保留周期后点「立即清理过期数据」，确认仅删除私有目录过期日期；报告页勾选事件→「导出选中媒体」，**视频**进入系统相册 `Movies/SleepWatcher`，**WAV 音频片段**进入 `Download/SleepWatcher`（按扩展名选 mime 与目录）；「导出 CSV」同样进入 `Download/SleepWatcher`（Android 10+ 通过 MediaStore，无需手动存储权限）。
+6. **回放**：报告页点播放/暂停、拖动进度条、点击彩色标记或时间轴色块应跳转到对应片段/时间；WAV 片段应显示波形并随播放高亮，能真正听到录到的声音；事件行的「视频」按钮应回放 MJPEG/AVI 画面；模式 A 可在事件列表切换不同片段；模式 B 顶部提示「整夜连续录制…」。
+7. **删除/清理/导出**：报告页勾选事件→「删除选中」并二次确认后，事件、关联音频与视频片段、clips 索引一并移除；设置中切换保留周期后点「立即清理过期数据」，确认仅删除私有目录过期日期；报告页勾选事件→「导出选中媒体」，**视频**进入系统相册 `Movies/SleepWatcher`，**WAV 音频片段**进入 `Download/SleepWatcher`（按扩展名选 mime 与目录）；「导出 CSV」同样进入 `Download/SleepWatcher`（Android 10+ 通过 MediaStore，无需手动存储权限）。
 8. **稳定性**：开启飞行模式（验证离线）、连接充电器整夜运行 6~8 小时；观察通知是否常驻、锁屏后是否持续写入事件/媒体、存储预估是否变化、是否因低存储自动停止并弹窗。若被厂商省电策略杀进程，请按设置页风险提示设置「自启动/不限制后台耗电」。
 
 调试命令：
@@ -256,7 +257,7 @@ default_record_mode: "event"   # event / continuous
 - **非医疗设备**；不能替代多导睡眠监测（PSG）或专业建议。鼾声/梦话/翻身识别为启发式/轻量模型结果，存在漏报误报。
 - 开源仓库默认**不含**训练权重与 Android 二进制（见 `assets/README.md`）；需要自备满足契约的模型/二进制才能获得完整 AI、录制与转写能力。`CED-tiny` 公开权重为 527 类 AudioSet，需要微调导出为 4 类；官方 `pose_landmarker_lite.task` 是多模型任务包，不能直接当单模型 `pose.tflite`。
 - 无资产时 App 会自动降级（启发式音频 / 帧差体动 / 无梦话文本 / **媒体保存为 WAV 音频片段**），并在监测页底部如实提示。
-- 本机（Windows 11）已实际验证：95 项 pytest（含真实 FFmpeg 编码模式 A/B、无 FFmpeg 的 WAV 降级、WAV 回放与导出契约）、Kivy 桌面端真实启动/10 秒校准/停止、WAV 音频回放闭环（波形/播放/暂停/拖动/重播/结束）、导出、历史趋势与设置页。
+- 本机（Windows 11）已实际验证：106 项 pytest（含真实 FFmpeg 编码模式 A/B、无 FFmpeg 的 WAV 降级、WAV 回放与导出契约）、Kivy 桌面端真实启动/10 秒校准/停止、WAV 音频回放闭环（波形/播放/暂停/拖动/重播/结束）、导出、历史趋势与设置页。
 - **真机（2209129SC / 6c00c97c）已验证**：`AudioRecord` 真实采集、启发式声学分类（speech/snore 概率输出）、事件写入、WAV 片段落盘与媒体回填、WAV 回放与 MediaStore 导出、Camera2 真实预览出画（640×480、`实时预览`/低光增强、帧差体动曲线）、崩溃日志为空。**仍待补齐**：TFLite/whisper.cpp/Android FFmpeg 外部资产（目前为启发式音频 + 帧差体动 + WAV 片段）；MIUI 等 ROM 在系统播放器占用音频时会把后台录音静音，需保持 App 前台或配置后台白名单。
 - Android 10+ 私有目录与 scoped storage 限制下，媒体导出通过 MediaStore 写入公共目录；个别 ROM 的 MediaStore 行为差异可能需要按日志调整（失败时会退回 App 私有 `exports/` 目录并返回路径）。
 - 国内厂商省电/自启动策略可能在熄屏后终止进程，无法 100% 保证整夜连续运行；请按设置页提示设置后台白名单并保持充电。

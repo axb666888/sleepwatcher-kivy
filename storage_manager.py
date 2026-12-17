@@ -42,6 +42,9 @@ DEFAULT_CONFIG = {
     "auto_clean_days": 14,
     "enable_speech_transcribe": True,
     "save_media": True,
+    "enable_audio": True,
+    "enable_video": True,
+    "save_video_clips": True,
     "default_record_mode": "event",
 }
 CONFIG_KEYS = tuple(DEFAULT_CONFIG.keys())
@@ -123,7 +126,8 @@ def sanitize_config(raw: Optional[dict], base: Optional[dict] = None) -> dict:
             # base 非空（用户设置覆盖）时只接受 UI 提供的档位
         except (TypeError, ValueError):
             pass
-    for key in ("enable_speech_transcribe", "save_media"):
+    for key in ("enable_speech_transcribe", "save_media", "enable_audio",
+                "enable_video", "save_video_clips"):
         if key in raw:
             result[key] = _parse_bool(raw[key], result[key])
     if "default_record_mode" in raw:
@@ -451,24 +455,33 @@ class StorageManager:
         # 自愈：异步片段编码与会话结束之间可能出现「WAV 已落盘、clips 已登记，
         # 但事件 media_path 仍是 null」的竞态；以 clips[].event_id 为准补回关联，
         # 保证报告页能回放、导出能找到文件，且不额外触发写盘。
-        clips_by_event = {c["event_id"]: c for c in clips if c.get("event_id")}
+        clips_by_event: dict = {}
+        for c in clips:
+            eid = c.get("event_id")
+            if not eid or not c.get("path"):
+                continue
+            # .avi 是独立的 MJPEG 视频片段，其它（.wav/.webm）是主片段
+            field = "video_media_path" if str(c["path"]).lower().endswith(".avi") else "media_path"
+            clips_by_event.setdefault((eid, field), c)
         for ev in base["events"]:
-            if ev.get("media_path"):
-                continue
-            clip = clips_by_event.get(ev["id"])
-            if clip is None or not clip.get("path"):
-                continue
-            try:
-                media = self._day_dir(date_str) / clip["path"]
-                if not media.is_file() or media.stat().st_size == 0:
+            for field in ("media_path", "video_media_path"):
+                if ev.get(field):
                     continue
-            except (OSError, ValueError):
-                continue
-            ev["media_path"] = clip["path"]
-            if clip.get("start_ts") is not None:
-                ev["clip_start_ts"] = float(clip["start_ts"])
-            if clip.get("end_ts") is not None:
-                ev["clip_end_ts"] = float(clip["end_ts"])
+                clip = clips_by_event.get((ev["id"], field))
+                if clip is None or not clip.get("path"):
+                    continue
+                try:
+                    media = self._day_dir(date_str) / clip["path"]
+                    if not media.is_file() or media.stat().st_size == 0:
+                        continue
+                except (OSError, ValueError):
+                    continue
+                ev[field] = clip["path"]
+                if field == "media_path":
+                    if clip.get("start_ts") is not None:
+                        ev["clip_start_ts"] = float(clip["start_ts"])
+                    if clip.get("end_ts") is not None:
+                        ev["clip_end_ts"] = float(clip["end_ts"])
         return base
 
     def load_day(self, date_str: str) -> Optional[dict]:
@@ -549,6 +562,45 @@ class StorageManager:
         day["clips"] = [c for c in day.get("clips", []) if c.get("path") != path]
         day["clips"].append(normalized)
 
+    def delete_events(self, date_str: str, event_ids: Iterable[str]) -> dict:
+        """删除选中事件及其关联媒体（含 clips 索引），监测进行中禁止操作。"""
+        ids = {str(x) for x in event_ids}
+        if not ids:
+            return {"events": 0, "media": 0}
+        with self._lock:
+            day = self._require_day(date_str)
+            if day.get("session_started_at") is not None and day.get("session_ended_at") is None:
+                raise StorageError("监测进行中，停止监测后才能删除")
+            events = day.get("events") or []
+            kept = [e for e in events if e["id"] not in ids]
+            removed_events = len(events) - len(kept)
+            if not removed_events:
+                return {"events": 0, "media": 0}
+            paths = set()
+            for ev in events:
+                if ev["id"] not in ids:
+                    continue
+                for field in ("media_path", "video_media_path"):
+                    if ev.get(field):
+                        paths.add(ev[field])
+            for clip in day.get("clips") or []:
+                if clip.get("event_id") in ids and clip.get("path"):
+                    paths.add(clip["path"])
+            day["events"] = kept
+            day["clips"] = [c for c in (day.get("clips") or []) if c.get("path") not in paths]
+            removed_media = 0
+            for rel in paths:
+                try:
+                    target = self.resolve_media(date_str, rel)
+                    if target.is_file():
+                        target.unlink()
+                        removed_media += 1
+                except (OSError, ValueError, StorageError):
+                    pass
+            day["updated_at"] = self.clock()
+            self.save_day(day)
+            return {"events": removed_events, "media": removed_media}
+
     def upsert_event(self, date_str: str, event: dict) -> dict:
         ev = normalize_event(event)
         if ev is None:
@@ -588,8 +640,12 @@ class StorageManager:
                     return clean
             return None
 
-    def attach_clip(self, date_str: str, event_id: Optional[str], clip: dict) -> Optional[dict]:
-        """登记片段，并在事件存在时回填 media_path / clip_start_ts。"""
+    def attach_clip(self, date_str: str, event_id: Optional[str], clip: dict,
+                   field: str = "media_path") -> Optional[dict]:
+        """登记片段，并在事件存在时回填指定媒体字段 / clip_start_ts。
+
+        field="media_path" 用于音频/主片段，"video_media_path" 用于独立的视频片段。
+        """
         rel_path = clip.get("path")
         if not isinstance(rel_path, str):
             return None
@@ -603,11 +659,13 @@ class StorageManager:
                 for index, old in enumerate(day["events"]):
                     if old["id"] == event_id:
                         old = dict(old)
-                        old["media_path"] = rel_path
-                        if clip.get("start_ts") is not None:
-                            old["clip_start_ts"] = float(clip["start_ts"])
-                        if clip.get("end_ts") is not None:
-                            old["clip_end_ts"] = float(clip["end_ts"])
+                        old[field] = rel_path
+                        # 时间轴基准只由主片段（音频/音视频）决定，视频片段不覆盖
+                        if field == "media_path":
+                            if clip.get("start_ts") is not None:
+                                old["clip_start_ts"] = float(clip["start_ts"])
+                            if clip.get("end_ts") is not None:
+                                old["clip_end_ts"] = float(clip["end_ts"])
                         clean = normalize_event(old)
                         if clean:
                             clean["id"] = event_id
@@ -988,8 +1046,10 @@ class StorageManager:
         for ev in events:
             if selected is not None and ev["id"] not in selected:
                 continue
-            if ev.get("media_path") and ev["media_path"] not in rel_paths:
-                rel_paths.append(ev["media_path"])
+            for field in ("media_path", "video_media_path"):
+                rel = ev.get(field)
+                if rel and rel not in rel_paths:
+                    rel_paths.append(rel)
         # 模式 B：事件本身不绑定独立片段，只要选中了事件就导出整夜连续文件
         continuous = [c for c in day.get("clips", []) if c.get("kind") == "continuous"]
         selected_any = selected is None or any(ev["id"] in selected for ev in events)
@@ -1020,8 +1080,12 @@ class StorageManager:
         return results
 
     # ------------------------------------------------------------- 回放计划
-    def build_playback_plan(self, day: dict, focus_event_id: Optional[str] = None) -> dict:
-        """生成 UI 播放器所需的轨道 / 起点 / 标记信息（不依赖 Kivy）。"""
+    def build_playback_plan(self, day: dict, focus_event_id: Optional[str] = None,
+                          media_field: str = "media_path") -> dict:
+        """生成 UI 播放器所需的轨道 / 起点 / 标记信息（不依赖 Kivy）。
+
+        media_field="video_media_path" 时按事件的独立视频片段生成计划。
+        """
         date_str = day.get("date")
         events = day.get("events") or []
         clips = day.get("clips") or []
@@ -1047,6 +1111,7 @@ class StorageManager:
             "recording": active,
             "reason": "",
             "media_path": None,
+            "media_field": media_field,
             "media_kind": "video",
             "abs_path": None,
             "base_ts": None,
@@ -1092,16 +1157,16 @@ class StorageManager:
                 plan["event"] = first
         else:
             if focus is None:
-                candidates = sorted([e for e in events if e.get("media_path")], key=lambda e: e["start_ts"])
+                candidates = sorted([e for e in events if e.get(media_field)], key=lambda e: e["start_ts"])
                 if not candidates:
                     candidates = sorted([e for e in events if e.get("type")], key=lambda e: e["start_ts"])
                 focus = candidates[0] if candidates else None
                 plan["event"] = focus
                 plan["focus_event_id"] = focus["id"] if focus else None
-            if focus is None or not focus.get("media_path"):
+            if focus is None or not focus.get(media_field):
                 plan["reason"] = "no_media"
                 return plan
-            clip = next((c for c in clips if c.get("path") == focus["media_path"]), None)
+            clip = next((c for c in clips if c.get("path") == focus[media_field]), None)
             base_ts = None
             end_ts = None
             if clip:
@@ -1112,10 +1177,10 @@ class StorageManager:
             if end_ts is None:
                 end_ts = focus.get("clip_end_ts") if focus.get("clip_end_ts") is not None else focus["end_ts"]
             duration = max(0.1, (end_ts or base_ts) - base_ts)
-            same_media = [e for e in events if e.get("media_path") == focus["media_path"]]
+            same_media = [e for e in events if e.get(media_field) == focus[media_field]]
             markers = [marker(ev, base_ts, duration) for ev in sorted(same_media, key=lambda e: e["start_ts"])]
             plan.update({
-                "media_path": focus["media_path"],
+                "media_path": focus[media_field],
                 "base_ts": base_ts,
                 "duration": duration,
                 "markers": markers,

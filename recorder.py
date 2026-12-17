@@ -39,6 +39,7 @@ from typing import Callable, Optional
 
 from pipeline_audio import SAMPLE_RATE, _android_native_dir, _is_android, _stage_executable
 from storage_manager import AUDIO_BITRATE_KBPS, VIDEO_BITRATE_KBPS
+from video_clips import write_mjpeg_avi
 
 AUDIO_CHUNK_BYTES_PER_SEC = SAMPLE_RATE * 2
 POST_ROLL_SECONDS = 5.0
@@ -293,6 +294,7 @@ class EventClipRecorder:
         self.fps = max(1.0, float(fps))
         self.post_roll_seconds = float(post_roll_seconds)
         self.save_media = bool(self.config.get("save_media", True))
+        self.save_video_clips = bool(self.config.get("save_video_clips", True))
         pre = self.config.get("pre_buffer_seconds", 3) if pre_buffer_seconds is None else pre_buffer_seconds
         self.pre_buffer_seconds = max(1.0, min(5.0, float(pre or 3)))
         self.assets_dir = Path(assets_dir) if assets_dir else DEFAULT_ASSETS_DIR
@@ -538,7 +540,67 @@ class EventClipRecorder:
                 job.audio_units.clear()
                 job.video_units.clear()
 
+    def _encode_avi_job(self, job: _ClipJob, video_units: list):
+        """把同一事件的 JPEG 帧封成独立 MJPEG/AVI 视频片段，回填 video_media_path。
+
+        与音频片段并行保存，互不覆盖；AVI 里没有音轨，音频仍由 WAV/WebM 承载。
+        """
+        frames = [u.data for u in video_units if u.data]
+        if not frames:
+            return
+        part = None
+        try:
+            self.tmp_dir.mkdir(parents=True, exist_ok=True)
+            rel_path, abs_path = self.storage.reserve_clip_path(
+                job.date_str, prefix="clip", event_type=job.event_type, ext="avi"
+            )
+            part = self.tmp_dir / f"clip_{job.job_id}.avi.part"
+            fps = self._effective_video_fps(video_units)
+            info = write_mjpeg_avi(part, frames, fps=fps)
+            if info["size_bytes"] < 512:
+                raise RecorderError("AVI 片段为空")
+            abs_path.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(part, abs_path)
+            part = None
+            clip = {
+                "path": rel_path,
+                "kind": "clip",
+                "event_id": job.event_id,
+                "start_ts": float(min(u.ts_start for u in video_units)),
+                "end_ts": float(max(u.ts_end for u in video_units)),
+                "size_bytes": int(abs_path.stat().st_size),
+            }
+            try:
+                self.storage.attach_clip(job.date_str, job.event_id, clip,
+                                         field="video_media_path")
+            except Exception as exc:
+                self._report_error(f"视频片段元数据写入失败: {exc}")
+            if self.on_clip_ready:
+                try:
+                    self.on_clip_ready(clip, None)
+                except Exception:
+                    pass
+        except Exception as exc:
+            self._report_error(f"事件视频片段保存失败: {exc}")
+        finally:
+            if part is not None:
+                try:
+                    if part.exists():
+                        part.unlink()
+                except OSError:
+                    pass
+
     def _encode_job(self, job: _ClipJob):
+        # 主片段（WebM/WAV）先占用序号，独立的 AVI 视频片段随后写入；
+        # video_units 需提前拷贝，因为 WAV 降级路径的 finally 会清空 job 缓冲。
+        video_snapshot = list(job.video_units) if (self.save_video_clips and self.save_media) else []
+        try:
+            return self._encode_job_primary(job)
+        finally:
+            if video_snapshot:
+                self._encode_avi_job(job, video_snapshot)
+
+    def _encode_job_primary(self, job: _ClipJob):
         if job.wav_fallback:
             return self._encode_wav_job(job)
         audio_units = list(job.audio_units)

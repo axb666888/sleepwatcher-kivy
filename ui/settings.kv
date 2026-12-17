@@ -190,7 +190,7 @@
                 Card:
                     orientation: 'vertical'
                     size_hint_y: None
-                    height: dp(220)
+                    height: self.minimum_height
                     padding: [dp(12), dp(9), dp(12), dp(9)]
                     spacing: dp(4)
 
@@ -252,6 +252,88 @@
                                 size: dp(46), dp(26)
                                 active: app.pref_save_media
                                 on_active: app.on_switch_toggle('save_media', self.active)
+
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(36)
+                        spacing: dp(6)
+                        Label:
+                            text: '音频监测（麦克风采集与声学分析）'
+                            font_size: '12.5sp'
+                            color: app.palette['text']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(2)
+                            text_size: None, self.height
+                            valign: 'middle'
+                        Widget:
+                            size_hint_x: 1
+                        AnchorLayout:
+                            size_hint_x: None
+                            width: dp(56)
+                            Switch:
+                                id: audio_switch
+                                size_hint: None, None
+                                size: dp(46), dp(26)
+                                active: app.pref_enable_audio
+                                on_active: app.on_switch_toggle('enable_audio', self.active)
+
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(36)
+                        spacing: dp(6)
+                        Label:
+                            text: '视频监测（摄像头预览与体动）'
+                            font_size: '12.5sp'
+                            color: app.palette['text']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(2)
+                            text_size: None, self.height
+                            valign: 'middle'
+                        Widget:
+                            size_hint_x: 1
+                        AnchorLayout:
+                            size_hint_x: None
+                            width: dp(56)
+                            Switch:
+                                id: video_switch
+                                size_hint: None, None
+                                size: dp(46), dp(26)
+                                active: app.pref_enable_video
+                                on_active: app.on_switch_toggle('enable_video', self.active)
+
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(36)
+                        spacing: dp(6)
+                        Label:
+                            text: '保存视频片段（关闭后只预览不存视频）'
+                            font_size: '12.5sp'
+                            color: app.palette['text']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(2)
+                            text_size: None, self.height
+                            valign: 'middle'
+                        Widget:
+                            size_hint_x: 1
+                        AnchorLayout:
+                            size_hint_x: None
+                            width: dp(56)
+                            Switch:
+                                id: video_clip_switch
+                                size_hint: None, None
+                                size: dp(46), dp(26)
+                                active: app.pref_save_video
+                                on_active: app.on_switch_toggle('save_video_clips', self.active)
+
+                    Label:
+                        text: '采集源与视频片段开关在下次开始监测时生效'
+                        font_size: '11.5sp'
+                        color: app.palette['muted']
+                        halign: 'left'
+                        valign: 'middle'
+                        text_size: self.width, self.height
+                        size_hint_y: None
+                        height: dp(18)
 
                     Label:
                         text: '自动清理旧数据'

@@ -1215,10 +1215,11 @@ class ModalOverlay(FloatLayout):
     """自定义暗色模态框，避免 Kivy 默认 Popup 的亮色样式破坏整体视觉。"""
 
     def __init__(self, title: str, message: str, button_text: str = "知道了",
-                 on_close=None, host=None, **kwargs):
+                 on_close=None, host=None, cancel_text=None, on_cancel=None, **kwargs):
         super().__init__(**kwargs)
         self._host = host or Window
         self._on_close_cb = on_close
+        self._on_cancel_cb = on_cancel
         self._closing = False
         self.size_hint = (None, None)
         self.size = self._host.size
@@ -1244,9 +1245,17 @@ class ModalOverlay(FloatLayout):
         msg_label.texture_update()
         msg_h = max(dp(22), float(msg_label.texture_size[1]) + dp(2))
         msg_label.size = (card_w - 2 * pad, msg_h)
-        button = PrimaryButton(text=button_text, size_hint=(None, None),
-                               size=(card_w - 2 * pad, dp(42)))
-        button.bind(on_release=lambda *_: self.close())
+        button = PrimaryButton(text=button_text, size_hint=(1, None), height=dp(42))
+        button.bind(on_release=lambda *_: self.close(True))
+        if cancel_text:
+            cancel = GhostButton(text=cancel_text, size_hint=(1, None), height=dp(42))
+            cancel.bind(on_release=lambda *_: self.cancel())
+            button_row = BoxLayout(orientation="horizontal", size_hint=(1, None),
+                                  height=dp(42), spacing=dp(8))
+            button_row.add_widget(cancel)
+            button_row.add_widget(button)
+        else:
+            button_row = button
         card_h = pad + dp(26) + dp(10) + msg_h + dp(16) + dp(42) + pad
         card = BoxLayout(
             orientation="vertical", size_hint=(None, None), size=(card_w, card_h),
@@ -1261,7 +1270,7 @@ class ModalOverlay(FloatLayout):
         spacer2 = Widget(size_hint=(1, None))
         spacer2.height = dp(16)
         card.add_widget(spacer2)
-        card.add_widget(button)
+        card.add_widget(button_row)
         self._card = card
         self.add_widget(card)
         self._host.bind(size=self._on_host_resize)
@@ -1274,7 +1283,15 @@ class ModalOverlay(FloatLayout):
         self.size = size
         self.pos = (0, 0)
 
-    def close(self):
+    def cancel(self):
+        self.close(False)
+        if callable(self._on_cancel_cb):
+            try:
+                self._on_cancel_cb()
+            except Exception:
+                pass
+
+    def close(self, confirmed: bool = False):
         if self._closing:
             return
         self._closing = True
@@ -1286,7 +1303,7 @@ class ModalOverlay(FloatLayout):
             self._host.remove_widget(self)
         except Exception:
             pass
-        if callable(self._on_close_cb):
+        if confirmed and callable(self._on_close_cb):
             try:
                 self._on_close_cb()
             except Exception:
@@ -1342,6 +1359,12 @@ class MonitorController:
             self.last_stats = {"snore_count": 0, "sleep_talk_count": 0, "turn_count": 0, "snore_duration": 0.0}
             config = self.store.config
             mode = str(config.get("default_record_mode", "event"))
+            self.audio_enabled = bool(config.get("enable_audio", True))
+            self.video_enabled = bool(config.get("enable_video", True))
+            self.save_video_clips = bool(config.get("save_video_clips", True))
+            if not self.audio_enabled and not self.video_enabled:
+                self.phase = "stopped"
+                raise RuntimeError("请先在设置页开启「音频监测」或「视频监测」中的至少一项")
             now = time.time()
             self.engine = EventEngine(
                 min_event_gap_seconds=float(config.get("min_event_gap_seconds", 2.0)),
@@ -1362,24 +1385,26 @@ class MonitorController:
                     clock=time.time, fps=7.0,
                 )
                 self.recorder = recorder
-                audio = AudioPipeline(
-                    config, assets_dir=self.assets_dir,
-                    on_audio_unit=self._on_audio_unit, on_level=self._on_level,
-                    on_detection=self._on_detection, on_calibrated=self._on_calibrated,
-                    on_calibration_progress=self._on_calibration_progress,
-                    on_classification=self._on_classification, on_status=self._on_audio_status,
-                    root=self.storage.root, tmp_dir=self.storage.tmp_dir,
-                )
-                self.audio = audio
-                motion = MotionPipeline(
-                    config, assets_dir=self.assets_dir,
-                    on_video_frame=self._on_video_frame, on_preview=self._on_preview,
-                    on_motion_sample=self._on_motion_sample, on_detection=self._on_detection,
-                    on_status=self._on_motion_status, clock=time.time, fps=7.0,
-                )
-                self.motion = motion
-                audio.start()
-                motion.start()
+                if self.audio_enabled:
+                    audio = AudioPipeline(
+                        config, assets_dir=self.assets_dir,
+                        on_audio_unit=self._on_audio_unit, on_level=self._on_level,
+                        on_detection=self._on_detection, on_calibrated=self._on_calibrated,
+                        on_calibration_progress=self._on_calibration_progress,
+                        on_classification=self._on_classification, on_status=self._on_audio_status,
+                        root=self.storage.root, tmp_dir=self.storage.tmp_dir,
+                    )
+                    self.audio = audio
+                    audio.start()
+                if self.video_enabled:
+                    motion = MotionPipeline(
+                        config, assets_dir=self.assets_dir,
+                        on_video_frame=self._on_video_frame, on_preview=self._on_preview,
+                        on_motion_sample=self._on_motion_sample, on_detection=self._on_detection,
+                        on_status=self._on_motion_status, clock=time.time, fps=7.0,
+                    )
+                    self.motion = motion
+                    motion.start()
             except Exception as exc:
                 for pipeline in (self.audio, self.motion):
                     if pipeline is not None:
@@ -1402,15 +1427,20 @@ class MonitorController:
                 self.phase = "stopped"
                 self.running = False
                 raise RuntimeError(f"监测启动失败：{exc}") from exc
-            self.phase = "calibrating"
+            self.phase = "calibrating" if self.audio_enabled else "starting"
         self._ui(self.app.on_monitoring_started)
+        if not self.audio_enabled:
+            # 仅视频时没有音频校准回调，直接进入监测态（顺序在 on_monitoring_started 之后）
+            self._ui(self._activate_session_now)
         return True
 
-    def _on_calibrated(self, info: dict):
+    def _activate_session_now(self):
+        self._activate_session(time.time(), {})
+
+    def _activate_session(self, ts: float, info: dict):
         with self._lock:
-            if self.phase != "calibrating":
+            if self.phase not in ("calibrating", "starting"):
                 return
-            ts = time.time()
             recorder = self.recorder
             if recorder is not None:
                 try:
@@ -1424,6 +1454,9 @@ class MonitorController:
         if motion is not None:
             motion.set_detection_enabled(True)
         self._ui(self.app.on_calibrated_ui, info)
+
+    def _on_calibrated(self, info: dict):
+        self._activate_session(time.time(), info or {})
 
     def stop(self, reason: str = "user"):
         with self._lock:
@@ -1650,7 +1683,9 @@ class ReportScreen(Screen):
 
         media_kind_now = (plan or {}).get("media_kind", "video")
         is_audio = media_kind_now == "audio"
-        media_word = "音频片段" if is_audio else "音视频片段"
+        media_word = ("音频片段" if is_audio else
+                      ("视频片段" if (plan or {}).get("media_field") == "video_media_path"
+                       else "音视频片段"))
         available = bool(plan and plan.get("available")
                          and self.ids.player.supports(media_kind_now))
         notice = ""
@@ -1673,6 +1708,9 @@ class ReportScreen(Screen):
             notice = "播放器组件不可用：当前环境缺少媒体解码 Provider，仍可查看事件与导出。"
         elif is_audio:
             notice = "音频片段 WAV · 点击播放收听；拖动进度条或彩色标记可跳转。"
+            notice_color = PALETTE["muted"]
+        elif (plan or {}).get("media_field") == "video_media_path":
+            notice = "视频片段 MJPEG/AVI · 点击播放查看画面；可拖动进度条跳转。"
             notice_color = PALETTE["muted"]
         elif plan.get("mode") == "continuous":
             notice = "整夜连续录制：拖动进度条或点击彩色标记跳转到事件发生时刻。"
@@ -1724,21 +1762,21 @@ class ReportScreen(Screen):
         self._render_events(day)
         self._update_selection_ui()
 
-    def _kind_for(self, ev=None) -> str:
+    def _kind_for(self, ev=None, field: str = "media_path") -> str:
         """当前事件/连续录制对应的媒体类型，用于选择播放器后端与文案。"""
         if self.day and self.day.get("record_mode") == "continuous" and self.plan:
             return self.plan.get("media_kind", "video")
-        rel = (ev or {}).get("media_path")
+        rel = (ev or {}).get(field)
         if rel:
             return media_kind(rel)
         if self.plan and self.plan.get("media_path"):
             return media_kind(self.plan["media_path"])
         return "video"
 
-    def _event_can_play(self, ev) -> bool:
+    def _event_can_play(self, ev, field: str = "media_path") -> bool:
         if not self.day or not self.plan or self.plan.get("recording"):
             return False
-        if not self.ids.player.supports(self._kind_for(ev)):
+        if not self.ids.player.supports(self._kind_for(ev, field)):
             return False
         mode = self.day.get("record_mode", "event")
         if mode == "continuous":
@@ -1746,7 +1784,7 @@ class ReportScreen(Screen):
                 self.plan and self.plan.get("available")
                 and any(c.get("kind") == "continuous" for c in self.day.get("clips", []))
             )
-        rel = ev.get("media_path")
+        rel = ev.get(field)
         if not rel:
             return False
         try:
@@ -1765,8 +1803,9 @@ class ReportScreen(Screen):
         if self.day.get("record_mode") == "continuous":
             return any(c.get("kind") == "continuous" for c in self.day.get("clips", []))
         for ev in selected:
-            if ev.get("media_path") and self._event_can_play(ev):
-                return True
+            for field in ("media_path", "video_media_path"):
+                if ev.get(field) and self._event_can_play(ev, field):
+                    return True
         return False
 
     # ------------------------------------------------------------- 事件列表
@@ -1842,6 +1881,8 @@ class ReportScreen(Screen):
                     media_tag = " · 音频片段" if media_kind(rel) == "audio" else " · 视频片段"
                 else:
                     media_tag = " · 无媒体"
+                if ev.get("video_media_path"):
+                    media_tag += " · 视频"
             elif self.plan and self.plan.get("available"):
                 media_tag = " · 连续音频" if self.plan.get("media_kind") == "audio" else " · 连续录制"
             meta_label = make_label(
@@ -1861,6 +1902,14 @@ class ReportScreen(Screen):
             play_wrap = AnchorLayout(size_hint=(None, 1), width=dp(58))
             play_wrap.add_widget(play_btn)
             row.add_widget(play_wrap)
+            if ev.get("video_media_path") and self._event_can_play(ev, "video_media_path"):
+                video_btn = SecondaryButton(text="视频", font_size="12sp",
+                                            size_hint=(None, None), size=(dp(48), dp(34)))
+                video_btn.bind(on_release=lambda _inst, eid=ev["id"]:
+                               self.play_event(eid, autoplay=True, media_field="video_media_path"))
+                video_wrap = AnchorLayout(size_hint=(None, 1), width=dp(52))
+                video_wrap.add_widget(video_btn)
+                row.add_widget(video_wrap)
             box.add_widget(row)
 
     # ------------------------------------------------------------- 选择 / 导出 UI
@@ -1881,6 +1930,7 @@ class ReportScreen(Screen):
         app.report_select_all_text = "取消全选" if total > 0 and selected >= total else "全选"
         app.report_export_csv_enabled = bool(self.day)
         app.report_export_media_enabled = self._has_exportable_media()
+        app.report_delete_enabled = bool(selected and not (self.plan or {}).get("recording"))
 
     def toggle_select_all(self):
         if not self.day:
@@ -1922,14 +1972,14 @@ class ReportScreen(Screen):
                 self.ids.player.seek_seconds(0.0)
             self.ids.player.play()
 
-    def play_event(self, event_id: str, autoplay: bool = True):
+    def play_event(self, event_id: str, autoplay: bool = True, media_field: str = "media_path"):
         app = self.app
         if not self.day:
             return
         if self.plan and self.plan.get("recording"):
             app.show_modal("监测进行中", "停止监测并完成媒体写入后即可回放音频片段。")
             return
-        if not self.ids.player.supports(self._kind_for()):
+        if not self.ids.player.supports(self._kind_for(field=media_field)):
             app.show_modal("播放器不可用", "当前环境缺少媒体解码 Provider，无法回放；事件列表与导出仍可用。")
             return
         ev = next((e for e in self.day.get("events", []) if e["id"] == event_id), None)
@@ -1948,17 +1998,19 @@ class ReportScreen(Screen):
                 self.ids.player.play()
             return
         # 模式 A：每个事件对应独立片段，切换到该事件的回放计划
-        if not self._event_can_play(ev):
+        if not self._event_can_play(ev, media_field):
             app.show_modal("无法回放", "该事件没有已生成的音频/视频片段（可能未开启保存媒体或片段仍在编码）。")
             return
-        if self.plan and self.plan.get("media_path") == ev.get("media_path") and self.plan.get("available"):
+        if (self.plan and self.plan.get("media_field", "media_path") == media_field
+                and self.plan.get("media_path") == ev.get(media_field) and self.plan.get("available")):
             base_ts = self.plan.get("base_ts")
             target = max(0.0, float(ev["start_ts"]) - float(base_ts)) if base_ts is not None else 0.0
             self.ids.player.seek_seconds(target)
             if autoplay:
                 self.ids.player.play()
             return
-        plan = app.storage.build_playback_plan(self.day, focus_event_id=event_id)
+        plan = app.storage.build_playback_plan(self.day, focus_event_id=event_id,
+                                              media_field=media_field)
         if not plan.get("available"):
             app.show_modal("无法回放", "媒体文件不存在或为空。")
             return
@@ -1972,7 +2024,8 @@ class ReportScreen(Screen):
             self.ids.player.seek_seconds(_clamp(fraction) * total)
 
     def _on_marker_click(self, event_id: str):
-        self.play_event(event_id, autoplay=True)
+        field = (self.plan or {}).get("media_field", "media_path")
+        self.play_event(event_id, autoplay=True, media_field=field)
 
     def _sync_player_hint(self):
         placeholder = self.ids.player._placeholder
@@ -2104,6 +2157,9 @@ class SettingsScreen(Screen):
                 break
         ids.speech_switch.active = bool(config.get("enable_speech_transcribe", True))
         ids.media_switch.active = bool(config.get("save_media", True))
+        ids.audio_switch.active = bool(config.get("enable_audio", True))
+        ids.video_switch.active = bool(config.get("enable_video", True))
+        ids.video_clip_switch.active = bool(config.get("save_video_clips", True))
 
 
 # =========================================================================== App
@@ -2159,6 +2215,7 @@ class SleepWatcherApp(App):
     report_seek_enabled = BooleanProperty(False)
     report_export_csv_enabled = BooleanProperty(False)
     report_export_media_enabled = BooleanProperty(False)
+    report_delete_enabled = BooleanProperty(False)
 
     # ---------------- 历史
     week_max_text = StringProperty("纵轴峰值 0 次")
@@ -2170,6 +2227,9 @@ class SleepWatcherApp(App):
     pref_gap_text = StringProperty("2.0 秒")
     pref_enable_speech = BooleanProperty(True)
     pref_save_media = BooleanProperty(True)
+    pref_enable_audio = BooleanProperty(True)
+    pref_enable_video = BooleanProperty(True)
+    pref_save_video = BooleanProperty(True)
     storage_used_text = StringProperty("SleepWatcher 已用 --")
     storage_free_text = StringProperty("设备可用空间 --")
     storage_detail_text = StringProperty("")
@@ -2324,6 +2384,9 @@ class SleepWatcherApp(App):
             self.pref_gap_text = f"{gap:.1f} 秒"
             self.pref_enable_speech = bool(config.get("enable_speech_transcribe", True))
             self.pref_save_media = bool(config.get("save_media", True))
+            self.pref_enable_audio = bool(config.get("enable_audio", True))
+            self.pref_enable_video = bool(config.get("enable_video", True))
+            self.pref_save_video = bool(config.get("save_video_clips", True))
             self._update_mode_badge(config.get("default_record_mode", "event"))
         finally:
             self._syncing_settings = False
@@ -2370,6 +2433,9 @@ class SleepWatcherApp(App):
                 self.pref_gap_text = f"{gap:.1f} 秒"
                 self.pref_enable_speech = bool(updated.get("enable_speech_transcribe", True))
                 self.pref_save_media = bool(updated.get("save_media", True))
+                self.pref_enable_audio = bool(updated.get("enable_audio", True))
+                self.pref_enable_video = bool(updated.get("enable_video", True))
+                self.pref_save_video = bool(updated.get("save_video_clips", True))
                 self._update_mode_badge(updated.get("default_record_mode", "event"))
             finally:
                 self._syncing_settings = False
@@ -2555,7 +2621,8 @@ class SleepWatcherApp(App):
         self.refresh_storage_texts()
 
     # ------------------------------------------------------------- 提示框
-    def show_modal(self, title: str, message: str, button_text: str = "知道了", on_close=None):
+    def show_modal(self, title: str, message: str, button_text: str = "知道了",
+                   on_close=None, cancel_text=None, on_cancel=None):
         try:
             if self._modal is not None:
                 old, self._modal = self._modal, None
@@ -2563,7 +2630,8 @@ class SleepWatcherApp(App):
                     old.close()
                 except Exception:
                     pass
-            overlay = ModalOverlay(title, message, button_text, on_close=on_close, host=Window)
+            overlay = ModalOverlay(title, message, button_text, on_close=on_close, host=Window,
+                                   cancel_text=cancel_text, on_cancel=on_cancel)
             self._modal = overlay
             Window.add_widget(overlay)
         except Exception:
@@ -2648,15 +2716,17 @@ class SleepWatcherApp(App):
         self.toggle_btn_text = "停止监测"
         self.toggle_btn_bg = hex_rgb(COLORS["red"])
         self.toggle_btn_fg = hex_rgb(COLORS["white"])
-        self.status_text = "环境校准 10s"
+        audio_on = bool(getattr(self.controller, "audio_enabled", True))
+        video_on = bool(getattr(self.controller, "video_enabled", True))
+        self.status_text = "环境校准 10s" if audio_on else "视频监测中"
         self.status_color = PALETTE["amber"]
         self.snore_count = "0"
         self.talk_count = "0"
         self.turn_count = "0"
-        self.sound_state_text = "当前声学：环境校准中"
-        self.preview_hint = "正在打开摄像头…"
+        self.sound_state_text = "当前声学：环境校准中" if audio_on else "音频监测未开启"
+        self.preview_hint = "正在打开摄像头…" if video_on else "视频监测未开启（设置页可开启）"
         self.preview_hint_color = hex_rgb(COLORS["muted"])
-        self.preview_badge_text = "正在连接"
+        self.preview_badge_text = "正在连接" if video_on else "视频关闭"
         self.low_light_text = ""
         mon = self.monitor_screen.ids
         mon.preview.clear()
@@ -2681,6 +2751,8 @@ class SleepWatcherApp(App):
         self.status_color = PALETTE["accent"]
         if self.monitor_screen.ids.preview.texture is not None:
             self.preview_hint = ""
+        elif not getattr(self.controller, "video_enabled", True):
+            self.preview_hint = "视频监测未开启（设置页可开启）"
         elif self.controller.engine_status.get("video_error"):
             self.preview_hint = "摄像头不可用 · 仅音频监测中"
             self.preview_hint_color = hex_rgb(COLORS["amber"])
@@ -2980,6 +3052,37 @@ class SleepWatcherApp(App):
 
     def report_back(self):
         self.go_monitor()
+
+    # ------------------------------------------------------------- 报告删除
+    def delete_selected_events(self):
+        screen = self.report_screen
+        ids = list(screen.selected_ids)
+        date_str = screen.date_str
+        if not ids or not date_str:
+            self.show_modal("删除选中事件", "请先在事件列表中勾选要删除的事件。")
+            return
+        if self.controller.phase != "stopped":
+            self.show_modal("无法删除", "监测进行中，请先停止监测再删除事件与媒体。")
+            return
+
+        def _do_delete():
+            try:
+                result = self.storage.delete_events(date_str, ids)
+            except Exception as exc:
+                self.show_modal("删除失败", str(exc))
+                return
+            self.open_report(date_str)
+            self.show_modal(
+                "删除完成",
+                f"已删除 {result['events']} 条事件及 {result['media']} 个关联音频/视频片段文件。\n"
+                "该操作不可恢复。",
+            )
+
+        self.show_modal(
+            "删除选中事件",
+            f"将删除 {len(ids)} 条事件及其关联的音频/视频片段，且不可恢复。",
+            button_text="确认删除", on_close=_do_delete, cancel_text="取消",
+        )
 
     # ------------------------------------------------------------- 报告导出
     def _fill_report_summary(self, day: dict):

@@ -254,17 +254,23 @@
             GhostButton:
                 text: '返回监测'
                 font_size: '12.5sp'
-                size_hint_x: 0.80
+                size_hint_x: 0.72
                 on_release: app.report_back()
+            GhostButton:
+                text: '删除选中'
+                font_size: '11.5sp'
+                size_hint_x: 0.82
+                disabled: not app.report_delete_enabled
+                on_release: app.delete_selected_events()
             SecondaryButton:
                 text: '导出 CSV'
-                font_size: '13sp'
-                size_hint_x: 1.0
+                font_size: '12sp'
+                size_hint_x: 0.85
                 disabled: not app.report_export_csv_enabled
                 on_release: app.export_report_csv()
             PrimaryButton:
                 text: '导出选中媒体'
-                font_size: '13sp'
-                size_hint_x: 1.35
+                font_size: '12sp'
+                size_hint_x: 1.20
                 disabled: not app.report_export_media_enabled
                 on_release: app.export_report_media()

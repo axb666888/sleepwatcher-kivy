@@ -77,6 +77,22 @@ def nv21_to_bgr(data: bytes, width: int, height: int) -> np.ndarray:
     return np.dstack((b, g, r)).astype(np.uint8)
 
 
+def rotate_bgr(frame: np.ndarray, degrees: int) -> np.ndarray:
+    """按 Camera2 的传感器方向补偿，把画面转正（顺时针角度）。"""
+    deg = int(degrees) % 360
+    if deg == 0:
+        return frame
+    if cv2 is not None:
+        code = {90: cv2.ROTATE_90_CLOCKWISE,
+                180: cv2.ROTATE_180,
+                270: cv2.ROTATE_90_COUNTERCLOCKWISE}.get(deg)
+        if code is not None:
+            return cv2.rotate(frame, code)
+    # numpy 兜底：np.rot90 为逆时针，顺时针 90 度等价于 k=3
+    k = {90: 3, 180: 2, 270: 1}.get(deg)
+    return np.rot90(frame, k).copy() if k else frame
+
+
 class AndroidCameraSource:
     """与 OpenCVCameraSource 同接口的 Android Camera2 帧源。"""
 
@@ -86,6 +102,7 @@ class AndroidCameraSource:
         self.width = int(width)
         self.height = int(height)
         self.fps = float(fps)
+        self.rotation = 0
         self._bridge = None
         self._error = ""
         self._frames = 0
@@ -113,10 +130,14 @@ class AndroidCameraSource:
             bridge.stop()
             raise RuntimeError("摄像头返回了无效的帧尺寸")
         self.width, self.height = w, h
+        try:
+            self.rotation = int(bridge.rotation())
+        except Exception:
+            self.rotation = 0
         self._bridge = bridge
         self._error = ""
         self._frames = 0
-        _log(f"Camera2 采集已启动: {w}x{h}")
+        _log(f"Camera2 采集已启动: {w}x{h} 方向补偿 {self.rotation}°")
 
     def read(self) -> Optional[np.ndarray]:
         bridge = self._bridge
@@ -156,8 +177,13 @@ class AndroidCameraSource:
             self._error = f"NV21 转换失败: {exc}"
             return None
         self._frames += 1
+        if self.rotation:
+            try:
+                frame = rotate_bgr(frame, self.rotation)
+            except Exception as exc:
+                self._error = f"画面方向校正失败: {exc}"
         if self._frames == 1:
-            _log(f"首个摄像头帧到达: {self.width}x{self.height}")
+            _log(f"首个摄像头帧到达: {self.width}x{self.height} -> {frame.shape[1]}x{frame.shape[0]}")
         return frame
 
     def release(self):

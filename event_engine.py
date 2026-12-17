@@ -54,6 +54,9 @@ def normalize_event(raw: dict) -> Optional[dict]:
     media_path = raw.get("media_path")
     if media_path is not None:
         media_path = str(media_path)
+    video_media_path = raw.get("video_media_path")
+    if video_media_path is not None:
+        video_media_path = str(video_media_path)
     clip_start = raw.get("clip_start_ts")
     clip_end = raw.get("clip_end_ts")
     try:
@@ -69,6 +72,7 @@ def normalize_event(raw: dict) -> Optional[dict]:
         "end_ts": end,
         "confidence": max(0.0, min(1.0, confidence)),
         "media_path": media_path,
+        "video_media_path": video_media_path,
         "transcript": transcript,
         "clip_start_ts": clip_start,
         "clip_end_ts": clip_end,
