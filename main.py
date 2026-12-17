@@ -55,6 +55,7 @@ from kivy.uix.widget import Widget
 
 import foreground_service as fg
 from event_engine import EVENT_META, EVENT_TYPES, EventEngine, event_label
+from camera_bridge import warmup_camera_bridge
 from pipeline_audio import AudioPipeline, clean_transcript, warmup_audio_bridge
 from pipeline_motion import MotionPipeline
 from recorder import Recorder, ffmpeg_available
@@ -2241,6 +2242,8 @@ class SleepWatcherApp(App):
         # pyjnius 的 FindClass 会回退到 system classloader 而看不到 APK 里的类。
         warmup_audio_bridge()
         warmup_audio_player()
+        # 摄像头帧源的采集线程是纯 native 线程，必须在主线程预热 CameraBridge。
+        warmup_camera_bridge()
         self._do_auto_cleanup()
         self.refresh_storage_texts()
         self._sync_settings_screen()

@@ -7,7 +7,7 @@ Android 本地离线睡眠监测 App（Python 3.11 + Kivy + 本地 TFLite + whis
 
 ## 功能清单
 
-- **采集**：麦克风 16 kHz 流式 PCM、摄像头低帧率（7 fps）预览 + 低光 gamma 增强；音频/视频使用同一系统时钟打时间戳。
+- **采集**：麦克风 16 kHz 流式 PCM、摄像头低帧率（7 fps）预览 + 低光 gamma 增强；音频/视频使用同一系统时钟打时间戳。Android 摄像头走 `ci/recipes/camerabridge` 的 `CameraBridge.java`（Camera2 + `ImageReader` 拿 YUV_420_888 → NV21），由 `camera_bridge.py` 转成 BGR 帧，绕过 p4a OpenCV 无 java bindings 的 videoio。
 - **10 秒环境校准**：启动监测前采集环境底噪，计算噪声门限用于降噪与降低误报；校准期间不产生事件、不写媒体。
 - **音频 AI 管线**：
   - CED-tiny TFLite 4 分类（`silence / noise / snore / speech`），置信阈值可调（默认 0.6）；缺失模型时降级为频谱/周期性启发式。
@@ -33,7 +33,9 @@ sleepwatcher/
 ├── main.py                     # Kivy 入口、四页 Screen、自绘控件、Modal、App/控制器整合
 ├── foreground_service.py       # 前台服务入口 + 权限/通知/WakeLock/系统设置跳转
 ├── pipeline_audio.py           # 音频采集源、TFLiteRunner、CED 适配、启发式备用、whisper、波形
-├── pipeline_motion.py          # 摄像头采集、低光增强、Pose 适配、帧差备用、体动判定
+├── pipeline_motion.py          # 视频管线、低光增强、Pose 适配、帧差备用、体动判定
+├── camera_bridge.py            # Android Camera2 帧源（Java 桥接 NV21 → BGR）
+├── ci/recipes/camerabridge/    # CameraBridge.java（Camera2 + ImageReader + HandlerThread）
 ├── event_engine.py             # 事件合并/去抖动与标准化
 ├── recorder.py                 # 环形缓冲、FFmpeg 片段/连续录制、故障降级
 ├── storage_manager.py          # 配置、数据目录、指数/导出、清理、回放计划
@@ -46,7 +48,7 @@ sleepwatcher/
 │   ├── whisper/                # ggml-tiny-q5_1.bin（需自行放入）
 │   ├── ffmpeg-android/arm64-v8a/  # libffmpeg.so, libwhisper.so（需自行放入）
 │   └── fonts/                  # 内置 Noto Sans SC 字体 + OFL 许可证
-├── tests/                      # 87 个 pytest 用例（存储/事件/管线/FFmpeg 录制/WAV 回放/Android 契约/CI）
+├── tests/                      # 95 个 pytest 用例（存储/事件/管线/FFmpeg 录制/WAV 回放/Camera2 桥接/Android 契约/CI）
 ├── config.yaml
 ├── requirements.txt            # PC 依赖
 ├── buildozer.spec              # Android 打包配置
@@ -69,7 +71,7 @@ cd sleepwatcher
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 pip install pytest
-python -m pytest -q            # 71 passed
+python -m pytest -q            # 95 passed
 python main.py                 # 启动桌面窗口调试
 ```
 
@@ -253,7 +255,7 @@ default_record_mode: "event"   # event / continuous
 - **非医疗设备**；不能替代多导睡眠监测（PSG）或专业建议。鼾声/梦话/翻身识别为启发式/轻量模型结果，存在漏报误报。
 - 开源仓库默认**不含**训练权重与 Android 二进制（见 `assets/README.md`）；需要自备满足契约的模型/二进制才能获得完整 AI、录制与转写能力。`CED-tiny` 公开权重为 527 类 AudioSet，需要微调导出为 4 类；官方 `pose_landmarker_lite.task` 是多模型任务包，不能直接当单模型 `pose.tflite`。
 - 无资产时 App 会自动降级（启发式音频 / 帧差体动 / 无梦话文本 / **媒体保存为 WAV 音频片段**），并在监测页底部如实提示。
-- 本机（Windows 11）已实际验证：87 项 pytest（含真实 FFmpeg 编码模式 A/B、无 FFmpeg 的 WAV 降级、WAV 回放与导出契约）、Kivy 桌面端真实启动/10 秒校准/停止、WAV 音频回放闭环（波形/播放/暂停/拖动/重播/结束）、导出、历史趋势与设置页。
+- 本机（Windows 11）已实际验证：95 项 pytest（含真实 FFmpeg 编码模式 A/B、无 FFmpeg 的 WAV 降级、WAV 回放与导出契约）、Kivy 桌面端真实启动/10 秒校准/停止、WAV 音频回放闭环（波形/播放/暂停/拖动/重播/结束）、导出、历史趋势与设置页。
 - **真机（2209129SC / 6c00c97c）已验证**：`AudioRecord` 真实采集、启发式声学分类（speech/snore 概率输出）、事件写入、WAV 片段落盘与媒体回填、崩溃日志为空。**仍待补齐**：TFLite/whisper.cpp/Android FFmpeg 外部资产、Camera2/CameraX 体动与视频预览；MIUI 等 ROM 在系统播放器占用音频时会把后台录音静音，需保持 App 前台或配置后台白名单。
 - Android 10+ 私有目录与 scoped storage 限制下，媒体导出通过 MediaStore 写入公共目录；个别 ROM 的 MediaStore 行为差异可能需要按日志调整（失败时会退回 App 私有 `exports/` 目录并返回路径）。
 - 国内厂商省电/自启动策略可能在熄屏后终止进程，无法 100% 保证整夜连续运行；请按设置页提示设置后台白名单并保持充电。

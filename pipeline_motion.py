@@ -20,6 +20,7 @@ try:  # OpenCV 在 PC / Android 均随项目安装
 except Exception:  # pragma: no cover - 无 OpenCV 时仅影响摄像头
     cv2 = None
 
+from camera_bridge import AndroidCameraSource, warmup_camera_bridge
 from pipeline_audio import DEFAULT_ASSETS_DIR, TFLiteRunner, TFLiteUnavailable, _is_android
 
 CONFIRM_FRAMES = 3
@@ -277,14 +278,17 @@ class MotionPipeline:
         self.last_score = 0.0
 
         # ---- 摄像头源
+        # OpenCV 的 p4a 构建关闭了 java bindings，videoio 没有 Android camera backend，
+        # 调用 VideoCapture 有 native 崩溃风险；Android 走 Camera2 + Java 桥接的帧源。
         if source is not None:
             self._source = source
+        elif _is_android():
+            self._source = AndroidCameraSource(camera_width, camera_height, self.fps)
         else:
             self._source = OpenCVCameraSource(camera_index, camera_width, camera_height, self.fps)
         self.source_name = str(getattr(self._source, "name", "camera"))
-        # OpenCV 的 p4a 构建关闭了 java bindings，videoio 没有 Android camera backend；
-        # 调用 VideoCapture 有 native 崩溃风险，Android 上直接走「仅音频」降级。
-        self.camera_disabled = _is_android() and isinstance(self._source, OpenCVCameraSource)
+        # 保留字段供状态/契约使用：现在 Android 也有真实帧源，不再硬降级。
+        self.camera_disabled = False
 
         # ---- 动作估计器：优先 TFLite Pose，失败自动帧差备用
         self._custom_estimator = estimator is not None
@@ -362,6 +366,9 @@ class MotionPipeline:
             if self.camera_disabled:
                 self._set_video_error("Android 摄像头采集未启用 · 仅音频监测")
             else:
+                if isinstance(self._source, AndroidCameraSource):
+                    # start() 由 UI 主线程调用，此处仍有 Java 栈帧，可用于预加载类。
+                    warmup_camera_bridge()
                 self._thread = threading.Thread(target=self._loop, name="motion-pipeline", daemon=True)
                 self._thread.start()
         self._emit_status()
@@ -381,7 +388,11 @@ class MotionPipeline:
         try:
             self._source.open()
         except Exception as exc:
-            self._set_video_error(f"摄像头不可用：{exc}")
+            detail = f"摄像头不可用：{exc}"
+            source_error = getattr(self._source, "error", "")
+            if source_error:
+                detail = f"{detail}（{source_error}）"
+            self._set_video_error(detail)
             return False
         if self.video_error:
             self.video_error = ""
@@ -427,7 +438,9 @@ class MotionPipeline:
                         self._source.release()
                     except Exception:
                         pass
-                    self._set_video_error("摄像头读取中断，正在重试…")
+                    source_error = getattr(self._source, "error", "")
+                    hint = f"（{source_error}）" if source_error else ""
+                    self._set_video_error(f"摄像头读取中断，正在重试…{hint}")
                     next_open = time.monotonic() + 2.0
                 else:
                     time.sleep(0.05)

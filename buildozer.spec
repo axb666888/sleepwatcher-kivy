@@ -19,7 +19,7 @@ version = 1.0.0
 # PyYAML 不列入 Android 依赖：无 Android 纯 Python wheel，运行时 storage_manager 自带解析器兜底
 # audiostream 不再列入：p4a develop 不会把 org.audiostream.AudioIn 编进 dex，
 # libaudiostream.so 的 JNI RegisterNatives 会触发 ART SIGABRT；音频改由 pyjnius 直调 AudioRecord
-requirements = python3==3.11.9,hostpython3==3.11.9,kivy==2.3.2,numpy,opencv,pyjnius,ffpyplayer,android,audiobridge
+requirements = python3==3.11.9,hostpython3==3.11.9,kivy==2.3.2,numpy,opencv,pyjnius,ffpyplayer,android,audiobridge,camerabridge
 
 orientation = portrait
 fullscreen = 0

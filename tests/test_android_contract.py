@@ -23,6 +23,7 @@ def test_buildozer_spec_contract():
     # audiostream 的 Java 类进不了 dex，JNI RegisterNatives 会 SIGABRT 杀进程
     assert "audiostream" not in reqs
     assert "audiobridge" in reqs  # Java 辅助类 recipe，负责 short[]/byte[] 桥接
+    assert "camerabridge" in reqs  # Camera2 + ImageReader Java 辅助类 recipe
     assert "ffpyplayer" in reqs and "opencv" in reqs
     assert "tensorflow-lite" in app["android.gradle_dependencies"]
     perms = {p.strip() for p in app["android.permissions"].split(",")}
@@ -125,7 +126,18 @@ def test_permission_groups_and_camera_fallback():
     assert fg.required_permissions()[:2] == fg.core_permissions()
     motion_text = (ROOT / "pipeline_motion.py").read_text(encoding="utf-8")
     assert "camera_disabled" in motion_text and "_is_android" in motion_text
-    assert "Android 摄像头采集未启用" in motion_text
+    assert "Android 摄像头采集未启用" in motion_text  # 打开失败时的可读降级提示
+    assert "AndroidCameraSource" in motion_text and "warmup_camera_bridge" in motion_text
+    # Android 分支不碰无 java bindings 的 videoio（PC 仍保留 VideoCapture）
+    assert "elif _is_android():" in motion_text
+    assert "AndroidCameraSource(camera_width, camera_height, self.fps)" in motion_text
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert "warmup_camera_bridge" in main_text
+    java = (ROOT / "ci/recipes/camerabridge/java/org/sleepwatcher/CameraBridge.java").read_text(encoding="utf-8")
+    assert "CameraManager" in java and "ImageReader" in java and "YUV_420_888" in java
+    assert "public static byte[] read()" in java and "HandlerThread" in java
+    recipe = (ROOT / "ci/recipes/camerabridge/__init__.py").read_text(encoding="utf-8")
+    assert 'name = "camerabridge"' in recipe and "javaclass_dir" in recipe
 
 
 def test_android_audio_source_uses_audiorecord():
