@@ -240,6 +240,41 @@ def test_missing_media_path_is_repaired_from_clips(tmp_path):
     assert storage.load_day("2026-12-17")["events"][0]["media_path"] is None
 
 
+def test_content_values_put_boxes_integers(monkeypatch):
+    """MIUI 上 pyjnius 不会自动装箱 int，必须传 java.lang.Integer 包装对象。"""
+    class Box:
+        def __init__(self, value):
+            self.value = value
+
+    fake_jnius = types.ModuleType("jnius")
+    fake_jnius.autoclass = lambda _name: Box
+    monkeypatch.setitem(sys.modules, "jnius", fake_jnius)
+    from storage_manager import content_values_put
+
+    calls = []
+
+    class Values:
+        def put(self, key, value):
+            calls.append((key, value))
+
+    content_values_put(Values(), "is_pending", 1)
+    assert calls[0][0] == "is_pending" and isinstance(calls[0][1], Box)
+    assert calls[0][1].value == 1
+    content_values_put(Values(), "_display_name", "clip.wav")
+    assert calls[1] == ("_display_name", "clip.wav")
+    content_values_put(Values(), "flag", True)
+    assert isinstance(calls[2][1], Box) and calls[2][1].value is True
+
+    class PickyValues:
+        def put(self, key, value):
+            if isinstance(value, Box):
+                raise RuntimeError("no matching overload")
+            calls.append((key, value))
+
+    content_values_put(PickyValues(), "is_pending", 0)
+    assert calls[-1] == ("is_pending", 0)
+
+
 def test_wav_playback_ui_contract():
     """报告页必须绕过 core.video 播纯音频，并带波形/进度兜底/主线程预热。"""
     main_text = (ROOT / "main.py").read_text(encoding="utf-8")

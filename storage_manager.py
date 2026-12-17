@@ -294,6 +294,26 @@ def _safe_float(value, default=None):
         return default
 
 
+def content_values_put(values, key: str, value) -> None:
+    """往 Android ContentValues 写值。
+
+    pyjnius 1.7 面对 ContentValues.put 的一堆重载时，不会把 Python int 自动装箱成
+    java.lang.Integer，直接传 1 会抛 "No methods ... matching your arguments"。
+    这里显式构造 Java 包装对象，失败时再退回原值以兼容其他 pyjnius 版本。
+    """
+    from jnius import autoclass  # type: ignore
+
+    boxed = value
+    if isinstance(value, bool):
+        boxed = autoclass("java.lang.Boolean")(value)
+    elif isinstance(value, int):
+        boxed = autoclass("java.lang.Integer")(value)
+    try:
+        values.put(key, boxed)
+    except Exception:
+        values.put(key, value)
+
+
 def _clip_index_from_name(path: str) -> int:
     match = re.search(r"clip_(\d+)", os.path.basename(path or ""))
     return int(match.group(1)) if match else 0
@@ -830,17 +850,17 @@ class StorageManager:
                 collection = autoclass("android.provider.MediaStore$Downloads").EXTERNAL_CONTENT_URI
                 relative_dir = "Download/SleepWatcher"
             values = ContentValues()
-            values.put("_display_name", filename)
-            values.put("mime_type", mime)
-            values.put("relative_path", relative_dir)
-            values.put("is_pending", 1)
+            content_values_put(values, "_display_name", filename)
+            content_values_put(values, "mime_type", mime)
+            content_values_put(values, "relative_path", relative_dir)
+            content_values_put(values, "is_pending", 1)
             uri = resolver.insert(collection, values)
             if uri is None:
                 raise StorageError("MediaStore insert failed")
             try:
                 self._copy_to_uri(resolver, uri, local_path)
                 values.clear()
-                values.put("is_pending", 0)
+                content_values_put(values, "is_pending", 0)
                 resolver.update(uri, values, None, None)
             except Exception:
                 try:

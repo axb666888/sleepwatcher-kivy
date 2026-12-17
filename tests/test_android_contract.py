@@ -87,6 +87,9 @@ def test_github_actions_workflow_contract():
     assert (ROOT / "ci" / "recipes" / "ffmpeg" / "patches" / "configure.patch").is_file()
     assert "Refresh cached FFmpeg artifacts" in text
     assert "removed stale audiostream build artifacts" in text
+    # 固定调试密钥，避免每次 CI 换签名导致真机必须卸载重装
+    assert "Pin debug keystore" in text
+    assert (ROOT / "ci" / "android-debug.keystore").is_file()
 
 
 def test_foreground_service_file_is_self_contained():
@@ -251,3 +254,5 @@ def test_wav_fallback_contract():
     assert "android.media.MediaPlayer" in player and "audio_sdl2" in player
     assert "def wav_duration_seconds" in player
     assert 'plan["media_kind"]' in st_text and "media_mime(rel)" in st_text
+    # pyjnius 1.7 不会自动装箱 int，ContentValues.put 必须显式传 Java 包装对象
+    assert "def content_values_put" in st_text and "java.lang.Integer" in st_text
