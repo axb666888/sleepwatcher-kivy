@@ -136,8 +136,33 @@ def test_permission_groups_and_camera_fallback():
     java = (ROOT / "ci/recipes/camerabridge/java/org/sleepwatcher/CameraBridge.java").read_text(encoding="utf-8")
     assert "CameraManager" in java and "ImageReader" in java and "YUV_420_888" in java
     assert "public static byte[] read()" in java and "HandlerThread" in java
+    # Java 侧必须真的提供方向补偿 API；否则 pyjnius 调用抛异常被吞掉，
+    # AndroidCameraSource.rotation 恒为 0，预览画面侧躺。
+    assert "public static int rotation()" in java
+    assert "computeRotation(ctx, cc)" in java
+    assert "return (sensorDeg + 360) % 360;" in java
+    assert "getDefaultDisplay()" not in java
     recipe = (ROOT / "ci/recipes/camerabridge/__init__.py").read_text(encoding="utf-8")
     assert 'name = "camerabridge"' in recipe and "javaclass_dir" in recipe
+
+
+def test_workflow_syncs_cached_java_bridges():
+    """p4a 复用缓存 dist 会跳过 recipe build_arch，Gradle 编译的是缓存里的旧 Java。
+
+    没有同步步骤时，CameraBridge.java 的改动永远进不了 classes*.dex
+    （真机上表现为 rotation() 缺失、方向补偿恒为 0）。
+    """
+    wf = ROOT / ".github" / "workflows" / "android-build.yml"
+    text = wf.read_text(encoding="utf-8")
+    assert "- name: Sync local Java bridges into cached dist" in text
+    assert 'DIST="$PLATFORM/dists/sleepwatcher"' in text
+    assert '"$DIST/src/main/java/org/sleepwatcher"' in text
+    assert '"$JAVACLASSES/org/sleepwatcher"' in text
+    assert "cp -a ci/recipes/audiobridge/java/org/sleepwatcher/." in text
+    assert "cp -a ci/recipes/camerabridge/java/org/sleepwatcher/." in text
+    assert 'rm -f "$dest"/*.java "$dest"/*.class' in text
+    # 同步必须发生在 buildozer 打包之前，否则仍会用到旧 dex
+    assert text.index("Sync local Java bridges into cached dist") < text.index("buildozer -v android debug")
 
 
 def test_android_audio_source_uses_audiorecord():

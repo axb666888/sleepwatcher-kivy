@@ -7,7 +7,7 @@ Android 本地离线睡眠监测 App（Python 3.11 + Kivy + 本地 TFLite + whis
 
 ## 功能清单
 
-- **采集**：麦克风 16 kHz 流式 PCM、摄像头低帧率（7 fps）预览 + 低光 gamma 增强；音频/视频使用同一系统时钟打时间戳。Android 摄像头走 `ci/recipes/camerabridge` 的 `CameraBridge.java`（Camera2 + `ImageReader` 拿 YUV_420_888 → NV21），由 `camera_bridge.py` 转成 BGR 帧并按 `SENSOR_ORIENTATION` 与屏幕旋转做方向补偿，绕过 p4a OpenCV 无 java bindings 的 videoio。设置页可分别开关「音频监测」「视频监测」「保存视频片段」，只开一路时另一路不启动。
+- **采集**：麦克风 16 kHz 流式 PCM、摄像头低帧率（7 fps）预览 + 低光 gamma 增强；音频/视频使用同一系统时钟打时间戳。Android 摄像头走 `ci/recipes/camerabridge` 的 `CameraBridge.java`（Camera2 + `ImageReader` 拿 YUV_420_888 → NV21），由 `camera_bridge.py` 转成 BGR 帧并按 `SENSOR_ORIENTATION` 做方向补偿（App 固定竖屏，Kivy/SDL 的 `PythonActivity` 声明为 landscape，其 `getDefaultDisplay().getRotation()` 会虚报 90° 而抵消传感器角度，故不参与计算），绕过 p4a OpenCV 无 java bindings 的 videoio。设置页可分别开关「音频监测」「视频监测」「保存视频片段」，只开一路时另一路不启动。
 - **10 秒环境校准**：启动监测前采集环境底噪，计算噪声门限用于降噪与降低误报；校准期间不产生事件、不写媒体。
 - **音频 AI 管线**：
   - CED-tiny TFLite 4 分类（`silence / noise / snore / speech`），置信阈值可调（默认 0.6）；缺失模型时降级为频谱/周期性启发式。
@@ -49,7 +49,7 @@ sleepwatcher/
 │   ├── whisper/                # ggml-tiny-q5_1.bin（需自行放入）
 │   ├── ffmpeg-android/arm64-v8a/  # libffmpeg.so, libwhisper.so（需自行放入）
 │   └── fonts/                  # 内置 Noto Sans SC 字体 + OFL 许可证
-├── tests/                      # 106 个 pytest 用例（存储/事件/管线/FFmpeg 录制/WAV 回放/视频片段/删除/方向/Camera2/Android 契约/CI）
+├── tests/                      # 110 个 pytest 用例（存储/事件/管线/FFmpeg 录制/WAV 回放/视频片段/删除/方向/Camera2/Android 契约/CI）
 ├── config.yaml
 ├── requirements.txt            # PC 依赖
 ├── buildozer.spec              # Android 打包配置
@@ -72,7 +72,7 @@ cd sleepwatcher
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 pip install pytest
-python -m pytest -q            # 106 passed
+python -m pytest -q            # 110 passed
 python main.py                 # 启动桌面窗口调试
 ```
 
@@ -179,6 +179,7 @@ adb install -r bin/sleepwatcherapp-1.0.0-arm64-v8a-debug.apk
 - **FFmpeg `.so` 不是动态库**：必须是可执行的 PIE 静态二进制，只是借 `lib*.so` 名字进入 nativeLibraryDir；构建前在 Linux 上 `file assets/ffmpeg-android/arm64-v8a/libffmpeg.so` 应显示 `ELF 64-bit LSB pie executable, ARM aarch64`。
 - **`libwhisper.so` 参数**：调用形式 `libwhisper.so -m <ggml.bin> -f <wav> -l zh -nt -t 2`；若你的 whisper.cpp 版本输出格式不同，可调整 `WhisperCppTranscriber`。
 - 本机为 Windows，未直接执行 `buildozer android debug`；已配置 GitHub Actions 工作流自动构建。若首次 CI 在某个 recipe 失败，请下载 `buildozer-log` artifact 查看具体步骤，并按日志调整 `buildozer.spec`（如 `p4a.commit`、requirements）。缓存键包含 `buildozer.spec` 哈希，修改后会自动重建。
+- **本地 recipe 的 Java 源码必须每次同步**：p4a 命中缓存时会打印 `sleepwatcher has compatible recipes, using this one` 并跳过所有 `recipe.build_arch()`，Gradle 直接编译缓存 dist 里 `src/main/java` 的旧 `.java`。因此 `CameraBridge.java` / `AudioBridge.java` 的改动若只提交到仓库，不会进入 `classes*.dex`（真机表现为 `bridge.rotation()` 抛异常被吞掉、方向补偿恒为 0°）。工作流的 `Sync local Java bridges into cached dist` 步骤会在打包前把 `ci/recipes/*/java/org/sleepwatcher/` 覆盖到 dist 与 `javaclasses/sleepwatcher`，并清掉 Gradle 增量 javac 产物；`test_workflow_syncs_cached_java_bridges` 守护这条契约。验证方式：`dexdump <apk>/classes*.dex` 中 `Lorg/sleepwatcher/CameraBridge;` 应含 `computeRotation` 与 `rotation()`。
 
 ## 真机测试步骤（对应验收 8 条）
 
@@ -257,7 +258,7 @@ default_record_mode: "event"   # event / continuous
 - **非医疗设备**；不能替代多导睡眠监测（PSG）或专业建议。鼾声/梦话/翻身识别为启发式/轻量模型结果，存在漏报误报。
 - 开源仓库默认**不含**训练权重与 Android 二进制（见 `assets/README.md`）；需要自备满足契约的模型/二进制才能获得完整 AI、录制与转写能力。`CED-tiny` 公开权重为 527 类 AudioSet，需要微调导出为 4 类；官方 `pose_landmarker_lite.task` 是多模型任务包，不能直接当单模型 `pose.tflite`。
 - 无资产时 App 会自动降级（启发式音频 / 帧差体动 / 无梦话文本 / **媒体保存为 WAV 音频片段**），并在监测页底部如实提示。
-- 本机（Windows 11）已实际验证：106 项 pytest（含真实 FFmpeg 编码模式 A/B、无 FFmpeg 的 WAV 降级、WAV 回放与导出契约）、Kivy 桌面端真实启动/10 秒校准/停止、WAV 音频回放闭环（波形/播放/暂停/拖动/重播/结束）、导出、历史趋势与设置页。
+- 本机（Windows 11）已实际验证：110 项 pytest（含真实 FFmpeg 编码模式 A/B、无 FFmpeg 的 WAV 降级、WAV 回放与导出契约）、Kivy 桌面端真实启动/10 秒校准/停止、WAV 音频回放闭环（波形/播放/暂停/拖动/重播/结束）、导出、历史趋势与设置页。
 - **真机（2209129SC / 6c00c97c）已验证**：`AudioRecord` 真实采集、启发式声学分类（speech/snore 概率输出）、事件写入、WAV 片段落盘与媒体回填、WAV 回放与 MediaStore 导出、Camera2 真实预览出画（640×480、`实时预览`/低光增强、帧差体动曲线）、崩溃日志为空。**仍待补齐**：TFLite/whisper.cpp/Android FFmpeg 外部资产（目前为启发式音频 + 帧差体动 + WAV 片段）；MIUI 等 ROM 在系统播放器占用音频时会把后台录音静音，需保持 App 前台或配置后台白名单。
 - Android 10+ 私有目录与 scoped storage 限制下，媒体导出通过 MediaStore 写入公共目录；个别 ROM 的 MediaStore 行为差异可能需要按日志调整（失败时会退回 App 私有 `exports/` 目录并返回路径）。
 - 国内厂商省电/自启动策略可能在熄屏后终止进程，无法 100% 保证整夜连续运行；请按设置页提示设置后台白名单并保持充电。

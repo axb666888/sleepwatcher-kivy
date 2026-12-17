@@ -215,6 +215,36 @@ jobs:
             echo "removed stale audiostream build artifacts (if any)"
           fi
 
+      - name: Sync local Java bridges into cached dist
+        run: |
+          set -euo pipefail
+          # p4a reuses the cached distribution ("sleepwatcher has compatible
+          # recipes, using this one") and never re-runs recipe build_arch, so
+          # Gradle compiles the Java that was left in the cached dist. Edits to
+          # CameraBridge.java / AudioBridge.java therefore never reached
+          # classes*.dex (e.g. rotation()/computeRotation() were missing).
+          # Mirror the checked-out sources into both the dist and javaclasses
+          # before every build so the dex always matches the repository.
+          PLATFORM=".buildozer/android/platform/build-arm64-v8a"
+          DIST="$PLATFORM/dists/sleepwatcher"
+          JAVACLASSES="$PLATFORM/build/javaclasses/sleepwatcher"
+          for dest in "$DIST/src/main/java/org/sleepwatcher" \
+                      "$JAVACLASSES/org/sleepwatcher"; do
+            if [ -d "$dest" ]; then
+              rm -f "$dest"/*.java "$dest"/*.class
+              cp -a ci/recipes/audiobridge/java/org/sleepwatcher/. "$dest/"
+              cp -a ci/recipes/camerabridge/java/org/sleepwatcher/. "$dest/"
+              echo "synced java bridges -> $dest"
+              ls -l "$dest"
+            else
+              echo "no cached java dir yet: $dest"
+            fi
+          done
+          # Drop Gradle's incremental javac output so stale .class files
+          # cannot survive into the merged dex.
+          rm -rf "$DIST/build/intermediates/javac" 2>/dev/null || true
+          echo "camerabridge rotation API: $(grep -c 'public static int rotation()' ci/recipes/camerabridge/java/org/sleepwatcher/CameraBridge.java)"
+
       - name: Build APK
         run: |
           set -o pipefail
