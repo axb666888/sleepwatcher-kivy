@@ -93,7 +93,34 @@ def test_foreground_service_file_is_self_contained():
     # 服务文件顶层不导入 Kivy / main，避免服务进程拉起整个 UI
     for bad in ("from kivy", "import kivy", "import main", "from main"):
         assert bad not in text
-    assert fg.SERVICE_CLASS == "org.sleepwatcher.app.ServiceMonitor"
+    # 服务类必须与运行时包名一致（p4a 生成在 --package 下，写死会找不到类）
+    assert "getPackageName()" in text and "_service_class()" in text
+    assert fg._service_class().endswith(".ServiceMonitor")
+
+
+def test_crash_guard_and_safe_start_contract():
+    guard = ROOT / "crash_guard.py"
+    assert guard.is_file()
+    guard_text = guard.read_text(encoding="utf-8")
+    assert "sys.excepthook" in guard_text and "threading.excepthook" in guard_text
+    assert "def brief(" in guard_text and "def clear_crash(" in guard_text
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert "crash_guard.install()" in main_text
+    assert "_report_last_crash" in main_text
+    # 崩溃摘要必须短小，能被无滚动条的模态框完整显示
+    import crash_guard as cg
+    assert cg.brief.__defaults__[0] <= 600
+
+
+def test_permission_groups_and_camera_fallback():
+    fg_text = (ROOT / "foreground_service.py").read_text(encoding="utf-8")
+    # 核心权限与可选权限分组串行，避免一次性弹出多个系统对话框导致 ROM 杀进程
+    assert "optional = [p for p in required_permissions()" in fg_text
+    assert "_after_core" in fg_text
+    assert fg.required_permissions()[:2] == fg.core_permissions()
+    motion_text = (ROOT / "pipeline_motion.py").read_text(encoding="utf-8")
+    assert "camera_disabled" in motion_text and "_is_android" in motion_text
+    assert "Android 摄像头采集未启用" in motion_text
 
 
 def test_pc_fallbacks_for_android_helpers(monkeypatch):

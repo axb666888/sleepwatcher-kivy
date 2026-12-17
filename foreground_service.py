@@ -14,15 +14,36 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
-PACKAGE = "org.sleepwatcher.app"
 SERVICE_NAME = "monitor"
-SERVICE_CLASS = f"{PACKAGE}.Service{SERVICE_NAME.capitalize()}"
 NOTIFICATION_ID = 1001
 CHANNEL_ID = "sleepwatcher_monitor"
 STOP_FLAG_NAME = "sleepwatcher_service_stop"
 
 _wake_lock = None
-_pending_permission_callback = None
+_pending_permission_callbacks: list = []
+_pkg_cache = None
+
+
+def _package_name() -> str:
+    """p4a 生成的服务类位于运行时包名下；写死包名会导致 autoclass 找不到类。"""
+    global _pkg_cache
+    if _pkg_cache:
+        return _pkg_cache
+    try:
+        from android import mActivity  # type: ignore
+
+        name = str(mActivity.getPackageName())
+        if name:
+            _pkg_cache = name
+            return name
+    except Exception:
+        pass
+    _pkg_cache = "org.sleepwatcher"
+    return _pkg_cache
+
+
+def _service_class() -> str:
+    return f"{_package_name()}.Service{SERVICE_NAME.capitalize()}"
 
 
 def _is_android() -> bool:
@@ -36,10 +57,13 @@ def _activity():
 
 
 def _permission_constants():
-    from android.permissions import Permission  # type: ignore
+    try:
+        from android.permissions import Permission  # type: ignore
+    except Exception:
+        Permission = None
 
     def pick(name: str, fallback: str) -> str:
-        return getattr(Permission, name, fallback)
+        return getattr(Permission, name, fallback) if Permission is not None else fallback
 
     return {
         "RECORD_AUDIO": pick("RECORD_AUDIO", "android.permission.RECORD_AUDIO"),
@@ -88,74 +112,88 @@ def core_permissions() -> list[str]:
 
 
 def request_runtime_permissions(callback: Callable[[bool, list[str]], None]) -> None:
-    """动态申请录音/相机及媒体、通知权限。
+    """分组串行申请权限：先核心（录音/相机），再可选（通知/媒体）。
 
-    回调参数：(core_ok, denied_permissions)。录音与相机是核心权限；通知/媒体权限
-    被拒绝不会阻止启动，但会在回调中列出，界面可提示用户去系统设置开启。
-    PC 平台直接返回成功。
+    一次性弹 6+ 个权限框会让部分 ROM 在授权回调期间重启/杀掉 Activity；
+    分组后每次只有一个系统对话框，且可选权限被拒不影响启动。
+    回调参数：(core_ok, denied_permissions)；PC 平台直接返回成功。
     """
     if not _is_android():
         callback(True, [])
         return
-    global _pending_permission_callback
     try:
         from android.permissions import check_permission, request_permissions  # type: ignore
     except Exception:
         callback(True, [])
         return
-    required = required_permissions()
+
+    global _pending_permission_callbacks
+    if _pending_permission_callbacks:
+        _pending_permission_callbacks.append(callback)
+        return
+    _pending_permission_callbacks.append(callback)
+
     core = core_permissions()
-    missing = []
-    for perm in required:
-        try:
-            if not check_permission(perm):
-                missing.append(perm)
-        except Exception:
-            missing.append(perm)
-    if not missing:
-        callback(True, [])
-        return
-    if _pending_permission_callback is not None:
-        # 上一次申请尚未结束：复用回调，避免并发弹窗
-        previous = _pending_permission_callback
+    optional = [p for p in required_permissions() if p not in core]
+    state = {"denied": [], "core_ok": True}
 
-        def chained(ok, denied):
-            previous(ok, denied)
-            callback(ok, denied)
-
-        _pending_permission_callback = chained
-        return
-    _pending_permission_callback = callback
-
-    def _on_result(permissions, grants):
-        global _pending_permission_callback
-        cb = _pending_permission_callback
-        _pending_permission_callback = None
-        denied = []
-        try:
-            for perm, grant in zip(permissions or [], grants or []):
-                if not grant:
-                    denied.append(perm)
-        except Exception:
-            pass
-        core_ok = True
-        for perm in core:
+    def _finish():
+        callbacks, _pending_permission_callbacks[:] = list(_pending_permission_callbacks), []
+        ok, denied = state["core_ok"], list(state["denied"])
+        for cb in callbacks:
             try:
-                if perm in (permissions or []) and not check_permission(perm):
-                    core_ok = False
-            except Exception:
-                core_ok = False
-        if cb:
-            try:
-                cb(core_ok, denied)
+                cb(ok, denied)
             except Exception:
                 pass
 
+    def _missing(perms):
+        out = []
+        for perm in perms:
+            try:
+                if not check_permission(perm):
+                    out.append(perm)
+            except Exception:
+                out.append(perm)
+        return out
+
+    def _request(perms, on_done):
+        missing = _missing(perms)
+        if not missing:
+            on_done()
+            return
+
+        def _on_result(permissions, grants):
+            try:
+                for perm, grant in zip(permissions or [], grants or []):
+                    if not grant:
+                        state["denied"].append(perm)
+            except Exception:
+                pass
+            on_done()
+
+        try:
+            request_permissions(missing, _on_result)
+        except Exception:
+            state["denied"].extend(missing)
+            on_done()
+
+    def _after_core():
+        for perm in core:
+            try:
+                if not check_permission(perm):
+                    state["core_ok"] = False
+            except Exception:
+                state["core_ok"] = False
+        if not state["core_ok"]:
+            _finish()
+            return
+        _request(optional, _finish)
+
     try:
-        request_permissions(missing, _on_result)
+        _request(core, _after_core)
     except Exception:
-        _pending_permission_callback = None
-        callback(True, missing)
+        state["core_ok"] = True
+        _finish()
 
 
 # --------------------------------------------------------------------------- 服务启停
@@ -179,7 +217,7 @@ def start_foreground_service(argument: str = "monitor") -> bool:
                 pass
         from jnius import autoclass  # type: ignore
 
-        Service = autoclass(SERVICE_CLASS)
+        Service = autoclass(_service_class())
         Service.start(_activity(), argument)
         return True
     except Exception:
@@ -201,7 +239,7 @@ def stop_foreground_service() -> None:
     try:
         from jnius import autoclass  # type: ignore
 
-        Service = autoclass(SERVICE_CLASS)
+        Service = autoclass(_service_class())
         Service.stop(_activity())
     except Exception:
         pass
@@ -213,7 +251,7 @@ def _icon_resource(context) -> int:
 
         for name in ("icon", "presplash", "ic_launcher"):
             try:
-                Drawable = autoclass(f"{PACKAGE}.R$drawable")
+                Drawable = autoclass(f"{_package_name()}.R$drawable")
                 if hasattr(Drawable, name):
                     resource = getattr(Drawable, name)
                     if isinstance(resource, int) and resource != 0:

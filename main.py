@@ -5,6 +5,11 @@
 
 from __future__ import annotations
 
+# 尽早安装崩溃钩子：后续 import / App.run / 后台线程的异常都会落盘并在下次启动显示
+import crash_guard
+
+crash_guard.install()
+
 import math
 import os
 import threading
@@ -2030,6 +2035,17 @@ class SleepWatcherApp(App):
         self._update_remaining_estimate()
         self._tick_event = Clock.schedule_interval(self._tick, 1.0)
         self._tick(0.0)
+        self._report_last_crash()
+
+    def _report_last_crash(self):
+        summary = crash_guard.brief()
+        if not summary:
+            return
+        crash_guard.clear_crash()
+        self.show_modal(
+            "上次运行异常 · 请截图反馈",
+            "检测到上次运行出现未处理异常（已记录并清除）。请把本截图发给开发者。\n\n" + summary,
+        )
 
     def on_pause(self):
         # 返回 True 让应用进入后台而不触发 on_stop；采集线程与前台服务继续运行

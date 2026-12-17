@@ -20,7 +20,7 @@ try:  # OpenCV 在 PC / Android 均随项目安装
 except Exception:  # pragma: no cover - 无 OpenCV 时仅影响摄像头
     cv2 = None
 
-from pipeline_audio import DEFAULT_ASSETS_DIR, TFLiteRunner, TFLiteUnavailable
+from pipeline_audio import DEFAULT_ASSETS_DIR, TFLiteRunner, TFLiteUnavailable, _is_android
 
 CONFIRM_FRAMES = 3
 DEFAULT_FPS = 7.0
@@ -282,6 +282,9 @@ class MotionPipeline:
         else:
             self._source = OpenCVCameraSource(camera_index, camera_width, camera_height, self.fps)
         self.source_name = str(getattr(self._source, "name", "camera"))
+        # OpenCV 的 p4a 构建关闭了 java bindings，videoio 没有 Android camera backend；
+        # 调用 VideoCapture 有 native 崩溃风险，Android 上直接走「仅音频」降级。
+        self.camera_disabled = _is_android() and isinstance(self._source, OpenCVCameraSource)
 
         # ---- 动作估计器：优先 TFLite Pose，失败自动帧差备用
         self._custom_estimator = estimator is not None
@@ -356,8 +359,11 @@ class MotionPipeline:
             self._status_emitted_error = ""
             self._recent_flags = []
             self._conf_reset = True
-            self._thread = threading.Thread(target=self._loop, name="motion-pipeline", daemon=True)
-            self._thread.start()
+            if self.camera_disabled:
+                self._set_video_error("Android 摄像头采集未启用 · 仅音频监测")
+            else:
+                self._thread = threading.Thread(target=self._loop, name="motion-pipeline", daemon=True)
+                self._thread.start()
         self._emit_status()
 
     def stop(self):
