@@ -17,7 +17,9 @@ source.exclude_patterns = assets/ffmpeg-android/arm64-v8a/*.so, assets/ffmpeg-an
 version = 1.0.0
 # 固定 App 内 Python 运行时为 3.11.9（p4a 需要 python3 与 hostpython3 版本一致；Kivy 2.3.2/Cython 兼容）
 # PyYAML 不列入 Android 依赖：无 Android 纯 Python wheel，运行时 storage_manager 自带解析器兜底
-requirements = python3==3.11.9,hostpython3==3.11.9,kivy==2.3.2,numpy,audiostream,opencv,pyjnius,ffpyplayer,android
+# audiostream 不再列入：p4a develop 不会把 org.audiostream.AudioIn 编进 dex，
+# libaudiostream.so 的 JNI RegisterNatives 会触发 ART SIGABRT；音频改由 pyjnius 直调 AudioRecord
+requirements = python3==3.11.9,hostpython3==3.11.9,kivy==2.3.2,numpy,opencv,pyjnius,ffpyplayer,android
 
 orientation = portrait
 fullscreen = 0

@@ -206,6 +206,13 @@ jobs:
             echo "removed stale ffmpeg/ffpyplayer build artifacts"
           fi
           echo "ffmpeg recipe version: $(grep -m1 'version = ' ci/recipes/ffmpeg/__init__.py)"
+          # audiostream 已从 requirements 移除；旧缓存里的 libaudiostream.so / Java 源
+          # 若被打包，JNI_OnLoad 仍会 RegisterNatives 失败并 SIGABRT。
+          BUILD=".buildozer/android/platform/build-arm64-v8a/build"
+          if [ -d "$BUILD" ]; then
+            find "$BUILD" -iname "*audiostream*" -prune -exec rm -rf {} + 2>/dev/null || true
+            echo "removed stale audiostream build artifacts (if any)"
+          fi
 
       - name: Build APK
         run: |

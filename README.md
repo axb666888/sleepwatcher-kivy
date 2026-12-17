@@ -157,15 +157,15 @@ adb install -r bin/sleepwatcherapp-1.0.0-arm64-v8a-debug.apk
 `buildozer.spec` 关键点：
 
 - `android.archs = arm64-v8a`、`android.api = 34`、`android.minapi = 24`、`android.ndk = 25b`。
-- `requirements = python3==3.11.9,hostpython3==3.11.9,kivy==2.3.2,numpy,audiostream,opencv,pyjnius,ffpyplayer,android`。
+- `requirements = python3==3.11.9,hostpython3==3.11.9,kivy==2.3.2,numpy,opencv,pyjnius,ffpyplayer,android`。
   PyYAML 不列入 Android 依赖（无 Android 纯 Python wheel），`storage_manager.load_config` 自带 `config.yaml` 解析兜底。
 - `p4a.commit` 固定到已核对 recipe 的提交；p4a 自动下载的 SDK/NDK 位于 `~/.buildozer`（CI 已缓存），不依赖本机 `D:\dev\android-sdk`。
 - `services = monitor:foreground_service.py:foreground:sticky:foregroundServiceType=microphone|camera`
-  → 生成 `org.sleepwatcher.app.ServiceMonitor` 前台服务。
+  → 生成 `<运行时包名>.ServiceMonitor` 前台服务（`foreground_service.py` 通过 `getPackageName()` 动态定位）。
 - `android.gradle_dependencies = org.tensorflow:tensorflow-lite:2.16.1` → 提供 Java TFLite `Interpreter`。
 - `android.add_libs_arm64_v8a = assets/ffmpeg-android/arm64-v8a/*.so` → 将 `libffmpeg.so`、`libwhisper.so` 放进 nativeLibraryDir。
 - 权限：`RECORD_AUDIO, CAMERA, FOREGROUND_SERVICE, FOREGROUND_SERVICE_MICROPHONE, FOREGROUND_SERVICE_CAMERA, POST_NOTIFICATIONS, WAKE_LOCK, REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, READ_MEDIA_AUDIO/VIDEO/IMAGES, READ/WRITE_EXTERNAL_STORAGE`。
-- 若某些 p4a 版本没有 `audiostream`/`ffpyplayer` recipe，需升级/回退 `p4a.commit` 或改用团队维护的 recipe；缺少 `ffpyplayer` 时事件/存储可用但播放页会显示播放器不可用。
+- 音频采集不使用 `audiostream`：p4a develop 不会把 `org.audiostream.AudioIn` 编进 dex，`libaudiostream.so` 的 JNI `RegisterNatives` 会触发 ART `SIGABRT`；改由 `pyjnius` 直调 `android.media.AudioRecord`。缺少 `ffpyplayer` 时事件/存储可用但播放页会显示播放器不可用。
 - 如果不需要 Android 播放（仅识别+录制），可从 `requirements` 移除 `ffpyplayer`；不影响录制链路。
 
 ### 构建常见问题
@@ -248,7 +248,7 @@ default_record_mode: "event"   # event / continuous
 - **非医疗设备**；不能替代多导睡眠监测（PSG）或专业建议。鼾声/梦话/翻身识别为启发式/轻量模型结果，存在漏报误报。
 - 开源仓库默认**不含**训练权重与 Android 二进制（见 `assets/README.md`）；需要自备满足契约的模型/二进制才能获得完整 AI、录制与转写能力。`CED-tiny` 公开权重为 527 类 AudioSet，需要微调导出为 4 类；官方 `pose_landmarker_lite.task` 是多模型任务包，不能直接当单模型 `pose.tflite`。
 - 无资产时 App 会自动降级（启发式音频 / 帧差体动 / 无梦话文本 / 不保存媒体），并在监测页底部与保存弹窗中如实提示。
-- 本机（Windows 11）已实际验证：71 项 pytest（含真实 FFmpeg 编码模式 A/B）、Kivy 桌面端真实启动/10 秒校准/停止、`ffpyplayer` 回放（播放/暂停/拖动/事件标记跳转）、导出、历史趋势与设置页。**APK 构建**已配置 GitHub Actions 自动完成（推送后运行）；**未验证**：Android 真机/模拟器上的 `audiostream` 采集、TFLite Java 桥接、`ffpyplayer` 播放器 recipe、前台服务与厂商保活——需安装 CI 产物后按上面 8 条验收。
+- 本机（Windows 11）已实际验证：71 项 pytest（含真实 FFmpeg 编码模式 A/B）、Kivy 桌面端真实启动/10 秒校准/停止、`ffpyplayer` 回放（播放/暂停/拖动/事件标记跳转）、导出、历史趋势与设置页。**APK 构建**已配置 GitHub Actions 自动完成（推送后运行）；**未验证**：Android 真机/模拟器上的 `AudioRecord` 采集、TFLite Java 桥接、`ffpyplayer` 播放器 recipe、前台服务与厂商保活——需安装 CI 产物后按上面 8 条验收。
 - Android 10+ 私有目录与 scoped storage 限制下，媒体导出通过 MediaStore 写入公共目录；个别 ROM 的 MediaStore 行为差异可能需要按日志调整（失败时会退回 App 私有 `exports/` 目录并返回路径）。
 - 国内厂商省电/自启动策略可能在熄屏后终止进程，无法 100% 保证整夜连续运行；请按设置页提示设置后台白名单并保持充电。
 - 不包含助眠音乐、闹钟、社交、广告、账号、云上传、睡眠分期或穿戴设备对接（按需求明确禁止）。

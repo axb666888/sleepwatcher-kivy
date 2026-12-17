@@ -18,8 +18,11 @@ def test_buildozer_spec_contract():
     assert app["android.archs"].strip() == "arm64-v8a"
     assert int(app["android.api"]) >= 34
     assert int(app["android.minapi"]) >= 24
-    assert app["requirements"].find("kivy") >= 0 and "audiostream" in app["requirements"]
-    assert "ffpyplayer" in app["requirements"] and "opencv" in app["requirements"]
+    reqs = [r.strip() for r in app["requirements"].split(",")]
+    assert "kivy" in app["requirements"] and "pyjnius" in reqs
+    # audiostream 的 Java 类进不了 dex，JNI RegisterNatives 会 SIGABRT 杀进程
+    assert "audiostream" not in reqs
+    assert "ffpyplayer" in reqs and "opencv" in reqs
     assert "tensorflow-lite" in app["android.gradle_dependencies"]
     perms = {p.strip() for p in app["android.permissions"].split(",")}
     for needed in ("RECORD_AUDIO", "CAMERA", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MICROPHONE",
@@ -82,6 +85,7 @@ def test_github_actions_workflow_contract():
     assert "version = 'n6.1.2'" in ffmpeg_recipe.read_text(encoding="utf-8")
     assert (ROOT / "ci" / "recipes" / "ffmpeg" / "patches" / "configure.patch").is_file()
     assert "Refresh cached FFmpeg artifacts" in text
+    assert "removed stale audiostream build artifacts" in text
 
 
 def test_foreground_service_file_is_self_contained():
@@ -121,6 +125,14 @@ def test_permission_groups_and_camera_fallback():
     motion_text = (ROOT / "pipeline_motion.py").read_text(encoding="utf-8")
     assert "camera_disabled" in motion_text and "_is_android" in motion_text
     assert "Android 摄像头采集未启用" in motion_text
+
+
+def test_android_audio_source_uses_audiorecord():
+    text = (ROOT / "pipeline_audio.py").read_text(encoding="utf-8")
+    assert "android.media.AudioRecord" in text and "jarray" in text
+    assert "from audiostream import" not in text
+    assert "JNI" in text and "SIGABRT" in text
+    assert pa.AndroidAudioStreamSource().name == "audiorecord"
 
 
 def test_pc_fallbacks_for_android_helpers(monkeypatch):

@@ -6,7 +6,6 @@ numpy>=1.24
 opencv-python>=4.8; platform_system != "Android"
 
 # Android 专用（p4a recipe 提供，PC pip 会按环境标记跳过）
-audiostream; platform_system == "Android"
 pyjnius; platform_system == "Android"
 
 # PC 调试：真实麦克风采集 + 视频回放解码后端（无麦克风时自动降级为合成底噪）

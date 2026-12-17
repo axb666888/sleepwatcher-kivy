@@ -691,54 +691,86 @@ class BaseAudioSource:
 
 
 class AndroidAudioStreamSource(BaseAudioSource):
-    """Android 使用 audiostream：get_input(callback=...) + poll() 驱动回调。"""
+    """Android 用 android.media.AudioRecord 直接采集 PCM16 单声道。
 
-    name = "audiostream"
+    不使用 audiostream：p4a develop 的 audiostream recipe 不会把
+    org.audiostream.AudioIn 编进 dex，libaudiostream.so 在 JNI_OnLoad 里
+    RegisterNatives 会因 ClassNotFoundException 触发 ART SIGABRT 杀掉整个进程。
+    """
+
+    name = "audiorecord"
 
     def __init__(self, sample_rate: int = SAMPLE_RATE, buffersize: int = 2048):
         self.sample_rate = sample_rate
         self.buffersize = buffersize
-        self._input = None
+        self._rec = None
         self._thread = None
         self._running = threading.Event()
         self._on_data = None
         self._error = None
 
-    def _callback(self, buf):
-        if self._on_data is None or not self._running.is_set():
-            return
+    def start(self, on_data):
+        self._on_data = on_data
         try:
-            data = bytes(buf)
-        except Exception:
-            return
-        if data:
-            self._on_data(data)
+            from jnius import autoclass  # type: ignore
 
-    def _poll_loop(self):
+            AudioRecord = autoclass("android.media.AudioRecord")
+            AudioSource = autoclass("android.media.MediaRecorder$AudioSource")
+            AudioFormat = autoclass("android.media.AudioFormat")
+            channel = int(AudioFormat.CHANNEL_IN_MONO)
+            encoding = int(AudioFormat.ENCODING_PCM_16BIT)
+            min_buf = int(AudioRecord.getMinBufferSize(self.sample_rate, channel, encoding))
+            buf_bytes = max(min_buf * 2, self.buffersize * 2, 4096)
+            rec = AudioRecord(AudioSource.MIC, self.sample_rate, channel, encoding, buf_bytes)
+            if int(rec.getState()) != int(AudioRecord.STATE_INITIALIZED):
+                try:
+                    rec.release()
+                except Exception:
+                    pass
+                raise AudioSourceError("AudioRecord 初始化失败（麦克风被占用或未授权）")
+            rec.startRecording()
+        except AudioSourceError:
+            raise
+        except Exception as exc:
+            raise AudioSourceError(f"Android 麦克风启动失败: {exc}") from exc
+        self._rec = rec
+        self._running.set()
+        self._thread = threading.Thread(target=self._read_loop, name="audiorecord-read", daemon=True)
+        self._thread.start()
+
+    def _read_loop(self):
+        from array import array
+
+        size = int(self.buffersize)
+        try:
+            from jnius import jarray  # type: ignore
+
+            jbuf = jarray("h")(size)
+        except Exception as exc:
+            self._error = str(exc)
+            self._running.clear()
+            return
         while self._running.is_set():
             try:
-                self._input.poll()
+                n = int(self._rec.read(jbuf, 0, size))
             except Exception as exc:
                 self._error = str(exc)
                 self._running.clear()
                 break
-            time.sleep(0.01)
-
-    def start(self, on_data):
-        self._on_data = on_data
-        try:
-            from audiostream import get_input  # type: ignore
-
-            self._input = get_input(
-                callback=self._callback, source="mic", rate=self.sample_rate,
-                channels=1, encoding=16, buffersize=self.buffersize,
-            )
-            self._input.start()
-        except Exception as exc:
-            raise AudioSourceError(f"Android 麦克风启动失败: {exc}") from exc
-        self._running.set()
-        self._thread = threading.Thread(target=self._poll_loop, name="audiostream-poll", daemon=True)
-        self._thread.start()
+            if n <= 0:
+                time.sleep(0.01)
+                continue
+            try:
+                data = array("h", jbuf[:n]).tobytes()
+            except Exception:
+                continue
+            if data and self._on_data is not None:
+                try:
+                    self._on_data(data)
+                except Exception as exc:
+                    self._error = str(exc)
+                    self._running.clear()
+                    break
 
     def pop_error(self) -> Optional[str]:
         err, self._error = self._error, None
@@ -749,12 +781,16 @@ class AndroidAudioStreamSource(BaseAudioSource):
         if self._thread is not None:
             self._thread.join(timeout=2.0)
             self._thread = None
-        if self._input is not None:
+        rec, self._rec = self._rec, None
+        if rec is not None:
             try:
-                self._input.stop()
+                rec.stop()
             except Exception:
                 pass
-            self._input = None
+            try:
+                rec.release()
+            except Exception:
+                pass
 
 
 class SoundDeviceAudioSource(BaseAudioSource):
