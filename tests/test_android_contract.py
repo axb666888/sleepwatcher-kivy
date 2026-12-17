@@ -87,9 +87,6 @@ def test_github_actions_workflow_contract():
     assert (ROOT / "ci" / "recipes" / "ffmpeg" / "patches" / "configure.patch").is_file()
     assert "Refresh cached FFmpeg artifacts" in text
     assert "removed stale audiostream build artifacts" in text
-    # 固定调试密钥，避免每次 CI 换签名导致真机必须卸载重装
-    assert "Pin debug keystore" in text
-    assert (ROOT / "ci" / "android-debug.keystore").is_file()
 
 
 def test_foreground_service_file_is_self_contained():

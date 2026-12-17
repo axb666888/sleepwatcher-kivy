@@ -215,15 +215,6 @@ jobs:
             echo "removed stale audiostream build artifacts (if any)"
           fi
 
-      - name: Pin debug keystore (stable APK signature)
-        run: |
-          # CI runner 每次都是全新环境，默认 debug.keystore 会重新生成导致签名变化，
-          # 真机只能先卸载再安装（会清空私有数据）。固定密钥后可直接 -r 覆盖安装。
-          mkdir -p "$HOME/.android"
-          cp ci/android-debug.keystore "$HOME/.android/debug.keystore"
-          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
-          echo "pinned debug keystore"
-
       - name: Build APK
         run: |
           set -o pipefail
