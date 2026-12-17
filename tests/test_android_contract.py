@@ -69,6 +69,12 @@ def test_github_actions_workflow_contract():
     numpy_recipe = ROOT / "ci" / "recipes" / "numpy" / "__init__.py"
     assert numpy_recipe.is_file()
     assert "-include unordered_map" in numpy_recipe.read_text(encoding="utf-8")
+    # FFmpeg 8 移除了 libavcodec/avfft.h，ffpyplayer 需要兼容头
+    ffpy = ROOT / "ci" / "recipes" / "ffpyplayer" / "__init__.py"
+    assert ffpy.is_file()
+    ffpy_text = ffpy.read_text(encoding="utf-8")
+    assert "AVFFT_COMPAT_HEADER" in ffpy_text and "libavcodec/avfft.h" in ffpy_text
+    assert (ROOT / "ci" / "recipes" / "ffpyplayer" / "setup.py.patch").is_file()
 
 
 def test_foreground_service_file_is_self_contained():

@@ -211,8 +211,9 @@ jobs:
                   "fatal:", "No such file", "not found", "Could not", "denied", "Warning: Failed",
                   "# Run", "# Command", "# Error code")
           strong = ("error:", "fatal", "undefined reference", "No such file",
-                    "IndexError", "Exception", "Traceback", "Command failed", "Error code")
-          picked = []
+                    "IndexError", "Exception", "Traceback", "Command failed", "Error code",
+                    "file not found")
+          critical, picked = [], []
           for line in lines:
               s = line.strip()
               if not s or s.startswith(("CIR_", "GITHUB_", "RUNNER_", "ACTIONS_", "INPUT_", "PKG_", "LD_LIBRARY")):
@@ -223,9 +224,17 @@ jobs:
               # 编译过程的 DEBUG 行会淹没真正的错误，只保留带强错误信号的
               if s.startswith(("[DEBUG]:", "[INFO]:")) and not any(k in s for k in strong):
                   continue
+              # 命令行回显很长，截断避免把关键错误挤出摘要
+              if s.startswith("# Run '"):
+                  s = s[:120] + " ..."
               if any(k in s for k in keys):
-                  picked.append(s)
-          summary = " | ".join(picked[-12:])[:1600] or "buildozer.log 未找到匹配错误行"
+                  if any(k in s.lower() for k in ("error:", "fatal", "file not found",
+                                                  "undefined reference", "indexerror",
+                                                  "exception", "traceback")):
+                      critical.append(s)
+                  else:
+                      picked.append(s)
+          summary = " | ".join(critical[-8:] + picked[-6:])[:1800] or "buildozer.log 未找到匹配错误行"
           print("::error title=Buildozer failure summary::" + summary.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
           PY
 
