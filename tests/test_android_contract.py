@@ -65,6 +65,10 @@ def test_github_actions_workflow_contract():
     assert "lib64/clang" in thorvg_text and "lib/clang" in thorvg_text
     assert "glob(pattern)[0]" not in thorvg_text
     assert (ROOT / "ci" / "recipes" / "libthorvg" / "meson.patch").is_file()
+    # numpy 2.3.x 在 NDK r25b 的 libc++ 下缺少 <unordered_map> 间接包含
+    numpy_recipe = ROOT / "ci" / "recipes" / "numpy" / "__init__.py"
+    assert numpy_recipe.is_file()
+    assert "-include unordered_map" in numpy_recipe.read_text(encoding="utf-8")
 
 
 def test_foreground_service_file_is_self_contained():
