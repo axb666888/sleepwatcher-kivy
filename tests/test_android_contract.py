@@ -22,6 +22,7 @@ def test_buildozer_spec_contract():
     assert "kivy" in app["requirements"] and "pyjnius" in reqs
     # audiostream 的 Java 类进不了 dex，JNI RegisterNatives 会 SIGABRT 杀进程
     assert "audiostream" not in reqs
+    assert "audiobridge" in reqs  # Java 辅助类 recipe，负责 short[]/byte[] 桥接
     assert "ffpyplayer" in reqs and "opencv" in reqs
     assert "tensorflow-lite" in app["android.gradle_dependencies"]
     perms = {p.strip() for p in app["android.permissions"].split(",")}
@@ -129,10 +130,29 @@ def test_permission_groups_and_camera_fallback():
 
 def test_android_audio_source_uses_audiorecord():
     text = (ROOT / "pipeline_audio.py").read_text(encoding="utf-8")
-    assert "android.media.AudioRecord" in text and "jarray" in text
+    assert "android.media.AudioRecord" in text
+    assert "org.sleepwatcher.AudioBridge" in text
+    # pyjnius 1.7.0 没有 jarray，也不能把 Python 序列转成 short[] 参数
+    assert 'jarray("h")' not in text
     assert "from audiostream import" not in text
     assert "JNI" in text and "SIGABRT" in text
     assert pa.AndroidAudioStreamSource().name == "audiorecord"
+
+
+def test_audiobridge_recipe_bundles_java_helper():
+    recipe = ROOT / "ci" / "recipes" / "audiobridge" / "__init__.py"
+    java = ROOT / "ci" / "recipes" / "audiobridge" / "java" / "org" / "sleepwatcher" / "AudioBridge.java"
+    assert recipe.is_file() and java.is_file()
+    recipe_text = recipe.read_text(encoding="utf-8")
+    assert "IncludedFilesBehaviour" in recipe_text and "javaclass_dir" in recipe_text
+    java_text = java.read_text(encoding="utf-8")
+    assert "public static byte[] read(AudioRecord rec, int shorts)" in java_text
+    assert "rec.read(buf, 0, shorts)" in java_text
+    assert "package org.sleepwatcher;" in java_text
+    # 采集失败与采集进度必须可见，避免再次出现「静默无数据」
+    audio_text = (ROOT / "pipeline_audio.py").read_text(encoding="utf-8")
+    assert "首个音频块到达" in audio_text and "已采集音频累计" in audio_text
+    assert "audio_bytes" in audio_text and "audio_source_error" in audio_text
 
 
 def test_pc_fallbacks_for_android_helpers(monkeypatch):

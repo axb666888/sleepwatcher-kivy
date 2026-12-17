@@ -59,6 +59,19 @@ class TFLiteUnavailable(RuntimeError):
     pass
 
 
+def _log(message: str) -> None:
+    """低频诊断日志：Android 上经 Kivy Logger 输出到 logcat 的 python tag。
+
+    音频源的失败此前被静默吞掉，导致「App 不崩但永远没有数据」。
+    """
+    try:
+        from kivy.logger import Logger  # type: ignore
+
+        Logger.info("SleepWatcher: " + message)
+    except Exception:
+        pass
+
+
 def _is_android() -> bool:
     return bool(os.environ.get("ANDROID_ARGUMENT") or os.environ.get("ANDROID_PRIVATE"))
 
@@ -739,36 +752,58 @@ class AndroidAudioStreamSource(BaseAudioSource):
         self._thread.start()
 
     def _read_loop(self):
-        from array import array
+        """用 org.sleepwatcher.AudioBridge 读取 PCM16。
 
+        不能直接用 pyjnius 调 ``AudioRecord.read(short[], int, int)``：
+        pyjnius 1.7.0 没有 ``jarray``（且数组参数转换会构造 Object[]），
+        无法传入 short[]，也无法把 Java 侧写入的采样读回 Python。
+        AudioBridge 在 Java 侧分配 short[] 并返回 byte[]，pyjnius 会把
+        byte[] 转成原生 ByteArray，其 tostring() 即小端 PCM16。
+        """
         size = int(self.buffersize)
         try:
-            from jnius import jarray  # type: ignore
+            from jnius import autoclass  # type: ignore
 
-            jbuf = jarray("h")(size)
+            bridge = autoclass("org.sleepwatcher.AudioBridge")
         except Exception as exc:
-            self._error = str(exc)
+            self._error = f"AudioBridge 加载失败: {exc}"
+            _log(self._error)
             self._running.clear()
             return
+        _log(f"AudioRecord 读线程启动, buffersize={size}")
+        reported = False
+        total = 0
         while self._running.is_set():
             try:
-                n = int(self._rec.read(jbuf, 0, size))
+                raw = bridge.read(self._rec, size)
             except Exception as exc:
-                self._error = str(exc)
+                self._error = f"AudioRecord 读取失败: {exc}"
+                _log(self._error)
                 self._running.clear()
                 break
-            if n <= 0:
+            if raw is None:
                 time.sleep(0.01)
                 continue
             try:
-                data = array("h", jbuf[:n]).tobytes()
+                data = raw.tostring()
             except Exception:
                 continue
-            if data and self._on_data is not None:
+            if not data:
+                continue
+            total += len(data)
+            if not reported:
+                reported = True
+                _log(f"首个音频块到达: {len(data)} bytes")
+            # 每约 10 秒音频输出一次，既能验证采集又不会刷屏
+            if total >= SAMPLE_RATE * 2 * 10:
+                _log(f"已采集音频累计 {total // (SAMPLE_RATE * 2)}s")
+                total = 0
+            if self._on_data is not None:
                 try:
                     self._on_data(data)
                 except Exception as exc:
                     self._error = str(exc)
+                    _log(f"音频回调异常: {exc}")
                     self._running.clear()
                     break
 
@@ -1011,6 +1046,8 @@ class AudioPipeline:
         self._utt_new_chunks = 0
         self._last_progress_bucket = -1
         self.last_probs: dict = {}
+        self._audio_bytes = 0
+        self.source_error = ""
 
     # ------------------------------------------------------------- 状态查询
     @property
@@ -1051,6 +1088,9 @@ class AudioPipeline:
             "whisper": whisper_state,
             "whisper_reason": whisper_reason,
             "calibrated": self._calibrated,
+            "audio_bytes": self._audio_bytes,
+            "audio_seconds": self._samples_done / SAMPLE_RATE,
+            "audio_source_error": self.source_error,
             "noise_floor_rms": self.noise_floor_rms,
             "gate_rms": self.gate_rms,
         }
@@ -1135,6 +1175,8 @@ class AudioPipeline:
         self._last_progress_bucket = -1
         self._raw_q = queue.Queue()
         self.last_probs = {}
+        self._audio_bytes = 0
+        self.source_error = ""
 
     # ------------------------------------------------------------- 数据链路
     def _on_raw_data(self, data: bytes):
@@ -1160,6 +1202,8 @@ class AudioPipeline:
                 if callable(pop_error):
                     err = pop_error()
                     if err:
+                        self.source_error = str(err)
+                        _log(f"音频源错误: {err}")
                         self._emit_status()
                 continue
             if data is None:
@@ -1186,6 +1230,7 @@ class AudioPipeline:
         n_before = self._samples_done
         n_after = n_before + CHUNK_SAMPLES
         self._samples_done = n_after
+        self._audio_bytes += len(chunk)
         ts_start = self._sample_epoch + n_before / SAMPLE_RATE
         ts_end = self._sample_epoch + n_after / SAMPLE_RATE
 

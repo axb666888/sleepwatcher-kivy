@@ -157,7 +157,7 @@ adb install -r bin/sleepwatcherapp-1.0.0-arm64-v8a-debug.apk
 `buildozer.spec` 关键点：
 
 - `android.archs = arm64-v8a`、`android.api = 34`、`android.minapi = 24`、`android.ndk = 25b`。
-- `requirements = python3==3.11.9,hostpython3==3.11.9,kivy==2.3.2,numpy,opencv,pyjnius,ffpyplayer,android`。
+- `requirements = python3==3.11.9,hostpython3==3.11.9,kivy==2.3.2,numpy,opencv,pyjnius,ffpyplayer,android,audiobridge`。
   PyYAML 不列入 Android 依赖（无 Android 纯 Python wheel），`storage_manager.load_config` 自带 `config.yaml` 解析兜底。
 - `p4a.commit` 固定到已核对 recipe 的提交；p4a 自动下载的 SDK/NDK 位于 `~/.buildozer`（CI 已缓存），不依赖本机 `D:\dev\android-sdk`。
 - `services = monitor:foreground_service.py:foreground:sticky:foregroundServiceType=microphone|camera`
@@ -165,7 +165,7 @@ adb install -r bin/sleepwatcherapp-1.0.0-arm64-v8a-debug.apk
 - `android.gradle_dependencies = org.tensorflow:tensorflow-lite:2.16.1` → 提供 Java TFLite `Interpreter`。
 - `android.add_libs_arm64_v8a = assets/ffmpeg-android/arm64-v8a/*.so` → 将 `libffmpeg.so`、`libwhisper.so` 放进 nativeLibraryDir。
 - 权限：`RECORD_AUDIO, CAMERA, FOREGROUND_SERVICE, FOREGROUND_SERVICE_MICROPHONE, FOREGROUND_SERVICE_CAMERA, POST_NOTIFICATIONS, WAKE_LOCK, REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, READ_MEDIA_AUDIO/VIDEO/IMAGES, READ/WRITE_EXTERNAL_STORAGE`。
-- 音频采集不使用 `audiostream`：p4a develop 不会把 `org.audiostream.AudioIn` 编进 dex，`libaudiostream.so` 的 JNI `RegisterNatives` 会触发 ART `SIGABRT`；改由 `pyjnius` 直调 `android.media.AudioRecord`。缺少 `ffpyplayer` 时事件/存储可用但播放页会显示播放器不可用。
+- 音频采集不使用 `audiostream`：p4a develop 不会把 `org.audiostream.AudioIn` 编进 dex，`libaudiostream.so` 的 JNI `RegisterNatives` 会触发 ART `SIGABRT`；改由 `pyjnius` 直调 `android.media.AudioRecord`，并借助 `ci/recipes/audiobridge` 编入的 `org.sleepwatcher.AudioBridge` 在 Java 侧分配 `short[]`、回传 `byte[]`（pyjnius 1.7.0 无法把 Python 序列转成 `short[]` 参数）。缺少 `ffpyplayer` 时事件/存储可用但播放页会显示播放器不可用。
 - 如果不需要 Android 播放（仅识别+录制），可从 `requirements` 移除 `ffpyplayer`；不影响录制链路。
 
 ### 构建常见问题
