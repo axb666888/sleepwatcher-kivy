@@ -244,3 +244,10 @@ def test_wav_fallback_contract():
     assert "已采集" in main_text
     audio_text = (ROOT / "pipeline_audio.py").read_text(encoding="utf-8")
     assert "声学诊断" in audio_text and "audio_seconds" in audio_text
+    # WAV 保存之后必须能在报告页回放：core.video 对纯音频不会 on_load，需独立后端
+    assert "create_audio_backend" in main_text and "wave_envelope" in main_text
+    assert "def _draw_envelope" in main_text and "warmup_audio_player" in main_text
+    player = (ROOT / "audio_player.py").read_text(encoding="utf-8")
+    assert "android.media.MediaPlayer" in player and "audio_sdl2" in player
+    assert "def wav_duration_seconds" in player
+    assert 'plan["media_kind"]' in st_text and "media_mime(rel)" in st_text

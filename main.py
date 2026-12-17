@@ -62,6 +62,10 @@ from storage_manager import (
     ConfigStore, MIN_FREE_BYTES, RECORD_MODES, StorageManager,
     format_duration, human_bytes, local_date_str,
 )
+from audio_player import (
+    create_audio_backend, media_kind, warmup_audio_player,
+    wav_duration_seconds, wave_envelope,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 ASSETS_DIR = BASE_DIR / "assets"
@@ -693,11 +697,10 @@ class VideoPreview(Widget):
 
 
 class PlayerSurface(FloatLayout):
-    """直接基于 kivy.core.video 的轻量播放器表面。
+    """报告页播放器：视频走 kivy.core.video，纯音频 WAV 走独立音频后端 + 波形绘制。
 
-    Kivy 的 Video 控件继承 Image，遇到 webm 时会先触发图片加载错误且依赖已废弃的
-    play/allow_stretch 属性；这里直接驱动核心播放器，自己绘制纹理，加载失败时只显示
-    占位提示，不影响事件列表与导出。
+    Kivy 的 VideoFFPy 会一直等待 src_pix_fmt，纯音频文件永远不会 on_load，
+    所以 .wav 必须绕过 core.video；见 audio_player.py 的说明。
     """
 
     def __init__(self, **kwargs):
@@ -715,6 +718,15 @@ class PlayerSurface(FloatLayout):
         self._pending_seek = None
         self._pending_autoplay = False
         self._error = ""
+        self.audio_mode = False
+        self._audio_backend = None
+        self._envelope = []
+        self._audio_progress = 0.0
+        self._played_position = 0.0
+        # 部分音频 Provider 在无音频设备时 get_pos 恒为 0；用单调时钟兜底驱动进度/结束判定
+        self._wall_start = 0.0
+        self._wall_base = 0.0
+        self._poll_event = Clock.schedule_interval(self._poll, 0.2)
         try:
             from kivy.core.video import Video as CoreVideo
             if getattr(CoreVideo, "__name__", "") == "VideoNull":
@@ -732,28 +744,47 @@ class PlayerSurface(FloatLayout):
         # 占位文字不直接作为子控件绘制，而是通过回调同步到 report.kv 的浮层 Label，
         # 避免与自绘视频纹理的 canvas 顺序互相遮挡。
         self.bind(pos=self._redraw, size=self._redraw)
-        self._set_placeholder(self._unavailable_text() if self._core_cls is None else "暂无可回放媒体",
-                              visible=self._core_cls is None)
+        self._set_placeholder("暂无可回放媒体", visible=False)
 
     def _unavailable_text(self) -> str:
-        return "播放器组件不可用\n当前环境缺少视频解码 Provider（请安装 ffpyplayer）"
+        return "播放器组件不可用\n当前环境缺少媒体解码 Provider（请安装 ffpyplayer）"
 
-    @property
-    def video_available(self) -> bool:
+    def supports(self, kind: str = "video") -> bool:
+        """报告页在 load 之前预判该媒体类型能否播放。"""
+        if kind == "audio":
+            return True  # 后端在 load 时创建，失败会关闭播放按钮
         return self._core_cls is not None
 
     @property
+    def player_available(self) -> bool:
+        if self.audio_mode:
+            return self._audio_backend is not None
+        return self._core_cls is not None
+
+    @property
+    def video_available(self) -> bool:
+        # 兼容旧命名：语义为「当前媒体类型的播放器是否可用」
+        return self.player_available
+
+    @property
     def is_playing(self) -> bool:
+        if self.audio_mode:
+            return bool(self._playing and self._audio_backend is not None)
         return bool(self._playing and self._core is not None and self._loaded)
 
     @property
     def duration(self) -> float:
+        if self.audio_mode and self._audio_backend is not None:
+            return float(self._audio_backend.duration or self._duration)
         if self._loaded and self._duration > 0:
             return float(self._duration)
         return 0.0
 
     @property
     def position(self) -> float:
+        if self.audio_mode and self._audio_backend is not None:
+            # 后端不报进度时以轮询得到的单调时钟位置为准
+            return max(0.0, float(self._audio_backend.position), float(self._position))
         if self._core is not None and self._loaded:
             try:
                 pos = float(self._core.position)
@@ -776,6 +807,9 @@ class PlayerSurface(FloatLayout):
         with self.canvas.before:
             Color(rgba=hex_rgb(COLORS["bg"]))
             RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(12)])
+            if self.audio_mode and self._envelope:
+                self._draw_envelope()
+                return
             tex = self._texture
             if tex is not None:
                 Color(1, 1, 1, 1)
@@ -786,6 +820,25 @@ class PlayerSurface(FloatLayout):
                     dx = self.x + (w - dw) / 2.0
                     dy = self.y + (h - dh) / 2.0
                     Rectangle(texture=tex, pos=(dx, dy), size=(dw, dh))
+
+    def _draw_envelope(self):
+        """纯音频片段：把 WAV 的 RMS 包络画成波形，已播放部分高亮。"""
+        slots = len(self._envelope)
+        pad_x, pad_y = dp(10), dp(9)
+        plot_w = max(1.0, self.width - 2 * pad_x)
+        plot_h = max(1.0, self.height - 2 * pad_y)
+        cy = self.y + self.height / 2.0
+        step = plot_w / float(slots)
+        accent = hex_rgb(COLORS["accent"])
+        dim = hex_rgb(COLORS["surface3"])
+        for index, value in enumerate(self._envelope):
+            x = self.x + pad_x + (index + 0.5) * step
+            bar_h = max(dp(2), _clamp(value) * plot_h * 0.86)
+            played = (index + 1) / float(slots) <= self._audio_progress + 1e-6
+            color = accent if played else dim
+            Color(color[0], color[1], color[2], 0.95 if played else 0.9)
+            Line(points=[x, cy - bar_h / 2.0, x, cy + bar_h / 2.0],
+                 width=max(dp(1.4), step * 0.62))
 
     def _notify(self, pos=None, dur=None, state=None):
         if not callable(self.on_player_update):
@@ -801,6 +854,43 @@ class PlayerSurface(FloatLayout):
             self.on_player_update(pos, dur, state)
         except Exception:
             pass
+
+    # ------------------------------------------------------------- 音频轮询
+    def _poll(self, _dt):
+        if not self.audio_mode or self._audio_backend is None:
+            return
+        backend = self._audio_backend
+        pos = backend.position
+        dur = backend.duration
+        if dur > 0:
+            self._duration = dur
+        if not self._playing:
+            return
+        if self._wall_start > 0:
+            wall_pos = self._wall_base + max(0.0, time.monotonic() - self._wall_start)
+            pos = max(pos, wall_pos)
+        if dur > 0:
+            pos = min(pos, dur + 0.05)
+        self._played_position = max(self._played_position, pos)
+        if (not backend.is_playing and self._played_position > 0.15) or (dur > 0 and pos >= dur - 0.08):
+            self._position = min(dur, pos) if dur > 0 else pos
+            self._handle_eos()
+            return
+        self._position = pos
+        self._audio_progress = _clamp(pos / dur) if dur > 0 else 0.0
+        self._redraw()
+        self._notify(pos=pos, dur=dur or self._duration, state="play")
+
+    def _handle_eos(self):
+        self._eos = True
+        self._playing = False
+        self._loaded = False
+        self._wall_start = 0.0
+        self._played_position = 0.0
+        self._audio_progress = 1.0
+        self._redraw()
+        self._set_placeholder("回放结束 · 点击播放重新收听", visible=True)
+        self._notify(pos=self._duration, dur=self._duration, state="stop")
 
     # ------------------------------------------------------------- 核心播放器回调
     def _core_on_load(self, *_args):
@@ -881,6 +971,23 @@ class PlayerSurface(FloatLayout):
                 except Exception:
                     pass
 
+    def _close_audio_backend(self):
+        backend, self._audio_backend = self._audio_backend, None
+        if backend is not None:
+            try:
+                backend.close()
+            except Exception:
+                pass
+        self._envelope = []
+        self._audio_progress = 0.0
+        self._played_position = 0.0
+        self._wall_start = 0.0
+        self._wall_base = 0.0
+
+    def _destroy_backends(self):
+        self._destroy_core()
+        self._close_audio_backend()
+
     def _create_core(self):
         cls = self._core_cls
         if cls is None or not self._source:
@@ -892,7 +999,7 @@ class PlayerSurface(FloatLayout):
 
     # ------------------------------------------------------------- 对外控制
     def load(self, path: str) -> bool:
-        self._destroy_core()
+        self._destroy_backends()
         self._source = path or ""
         self._loaded = False
         self._playing = False
@@ -902,7 +1009,23 @@ class PlayerSurface(FloatLayout):
         self._texture = None
         self._pending_seek = None
         self._pending_autoplay = False
+        self._error = ""
+        self.audio_mode = media_kind(self._source) == "audio" if self._source else False
         self._redraw()
+        if self.audio_mode:
+            backend, reason = create_audio_backend(self._source)
+            if backend is None:
+                self._error = reason
+                self._set_placeholder("音频回放组件不可用\n" + str(reason)[:110], visible=True)
+                self._notify(pos=0.0, dur=0.0, state="stop")
+                return False
+            self._audio_backend = backend
+            self._duration = backend.duration or wav_duration_seconds(self._source)
+            self._envelope = wave_envelope(self._source)
+            self._redraw()
+            self._set_placeholder("点击播放收听音频片段\nWAV · 16kHz 单声道", visible=True)
+            self._notify(pos=0.0, dur=self._duration, state="stop")
+            return True
         if self._core_cls is None:
             self._set_placeholder(self._unavailable_text(), visible=True)
             self._notify(pos=0.0, dur=0.0, state="stop")
@@ -915,8 +1038,9 @@ class PlayerSurface(FloatLayout):
         return True
 
     def unload(self):
-        self._destroy_core()
+        self._destroy_backends()
         self._source = ""
+        self.audio_mode = False
         self._loaded = False
         self._playing = False
         self._eos = False
@@ -930,7 +1054,38 @@ class PlayerSurface(FloatLayout):
         self._notify(pos=0.0, dur=0.0, state="stop")
 
     def play(self):
-        if self._core_cls is None or not self._source:
+        if not self._source:
+            return
+        if self.audio_mode:
+            backend = self._audio_backend
+            if backend is None:
+                return
+            if self.is_playing:
+                return
+            if self._eos:
+                backend.seek(0.0)
+                self._eos = False
+                self._played_position = 0.0
+                self._position = 0.0
+                self._audio_progress = 0.0
+            if self._pending_seek is not None:
+                target, self._pending_seek = self._pending_seek, None
+                backend.seek(target)
+                self._position = target
+                self._played_position = 0.0
+            try:
+                backend.play()
+                self._playing = True
+                self._wall_start = time.monotonic()
+                self._wall_base = self._position
+                self._set_placeholder("", visible=False)
+                self._notify(state="play")
+            except Exception as exc:
+                self._error = str(exc)
+                self._playing = False
+                self._set_placeholder(f"播放失败\n{exc}", visible=True)
+            return
+        if self._core_cls is None:
             return
         if self.is_playing:
             return
@@ -976,6 +1131,21 @@ class PlayerSurface(FloatLayout):
             self._error = str(exc)
 
     def pause(self):
+        if self.audio_mode:
+            backend = self._audio_backend
+            if backend is None:
+                return
+            backend.pause()
+            self._playing = False
+            if self._wall_start > 0:
+                self._position = max(backend.position,
+                                     self._wall_base + max(0.0, time.monotonic() - self._wall_start))
+                self._wall_start = 0.0
+            else:
+                self._position = backend.position
+            self._wall_base = self._position
+            self._notify(pos=self._position, dur=self.duration, state="pause")
+            return
         core = self._core
         if core is None:
             return
@@ -1005,6 +1175,18 @@ class PlayerSurface(FloatLayout):
         try:
             seconds = max(0.0, float(seconds))
         except (TypeError, ValueError):
+            return
+        if self.audio_mode and self._audio_backend is not None:
+            self._audio_backend.seek(seconds)
+            self._position = seconds
+            self._wall_base = seconds
+            self._wall_start = time.monotonic() if self._playing else 0.0
+            self._played_position = 0.0
+            self._eos = False
+            self._audio_progress = _clamp(seconds / max(self._duration, 1e-6))
+            self._redraw()
+            self._notify(pos=seconds, dur=self.duration,
+                         state="play" if self._playing else "pause")
             return
         core = self._core
         if core is not None and self._loaded and self._duration > 0:
@@ -1465,7 +1647,11 @@ class ReportScreen(Screen):
         else:
             app._fill_report_empty_summary()
 
-        available = bool(plan and plan.get("available") and self.ids.player.video_available)
+        media_kind_now = (plan or {}).get("media_kind", "video")
+        is_audio = media_kind_now == "audio"
+        media_word = "音频片段" if is_audio else "音视频片段"
+        available = bool(plan and plan.get("available")
+                         and self.ids.player.supports(media_kind_now))
         notice = ""
         notice_color = PALETTE["amber"]
         if not day:
@@ -1473,7 +1659,7 @@ class ReportScreen(Screen):
         elif plan is None:
             notice = "暂无可回放内容。"
         elif plan.get("recording"):
-            notice = "监测进行中：停止监测并完成片段写入后即可回放音视频。"
+            notice = f"监测进行中：停止监测并完成片段写入后即可回放{media_word}。"
         elif not plan.get("available"):
             reason = plan.get("reason")
             if reason == "no_media":
@@ -1482,8 +1668,11 @@ class ReportScreen(Screen):
                 notice = "媒体文件不存在或为空，无法回放。"
             else:
                 notice = "暂无可回放媒体。"
-        elif not self.ids.player.video_available:
-            notice = "播放器组件不可用：当前环境缺少视频解码 Provider，仍可查看事件与导出。"
+        elif not self.ids.player.supports(media_kind_now):
+            notice = "播放器组件不可用：当前环境缺少媒体解码 Provider，仍可查看事件与导出。"
+        elif is_audio:
+            notice = "音频片段 WAV · 点击播放收听；拖动进度条或彩色标记可跳转。"
+            notice_color = PALETTE["muted"]
         elif plan.get("mode") == "continuous":
             notice = "整夜连续录制：拖动进度条或点击彩色标记跳转到事件发生时刻。"
             notice_color = PALETTE["muted"]
@@ -1526,15 +1715,29 @@ class ReportScreen(Screen):
                 app.report_play_enabled = False
                 app.report_seek_enabled = False
                 self.ids.seekbar.enabled = False
-                app.report_notice = "播放器加载失败，无法回放视频；事件与导出仍可用。"
+                app.report_notice = (
+                    "音频回放组件加载失败；事件与导出仍可用。" if is_audio
+                    else "播放器加载失败，无法回放视频；事件与导出仍可用。"
+                )
                 app.report_notice_color = PALETTE["amber"]
         self._render_events(day)
         self._update_selection_ui()
 
+    def _kind_for(self, ev=None) -> str:
+        """当前事件/连续录制对应的媒体类型，用于选择播放器后端与文案。"""
+        if self.day and self.day.get("record_mode") == "continuous" and self.plan:
+            return self.plan.get("media_kind", "video")
+        rel = (ev or {}).get("media_path")
+        if rel:
+            return media_kind(rel)
+        if self.plan and self.plan.get("media_path"):
+            return media_kind(self.plan["media_path"])
+        return "video"
+
     def _event_can_play(self, ev) -> bool:
         if not self.day or not self.plan or self.plan.get("recording"):
             return False
-        if not self.ids.player.video_available:
+        if not self.ids.player.supports(self._kind_for(ev)):
             return False
         mode = self.day.get("record_mode", "event")
         if mode == "continuous":
@@ -1633,9 +1836,13 @@ class ReportScreen(Screen):
             conf = int(round(_clamp(ev.get("confidence", 0.0)) * 100))
             media_tag = ""
             if mode == "event":
-                media_tag = " · 有片段" if ev.get("media_path") else " · 无媒体"
+                rel = ev.get("media_path")
+                if rel:
+                    media_tag = " · 音频片段" if media_kind(rel) == "audio" else " · 视频片段"
+                else:
+                    media_tag = " · 无媒体"
             elif self.plan and self.plan.get("available"):
-                media_tag = " · 连续录制"
+                media_tag = " · 连续音频" if self.plan.get("media_kind") == "audio" else " · 连续录制"
             meta_label = make_label(
                 f"{meta['label']} · {_fmt_duration_cn(duration)} · 置信度 {conf}%{media_tag}",
                 "10sp", PALETTE["muted"], size_hint=(1, 0.46), halign="left",
@@ -1701,7 +1908,9 @@ class ReportScreen(Screen):
         return dur if dur > 0 else self._plan_duration
 
     def toggle_play(self):
-        if not self.plan or not self.plan.get("available") or not self.ids.player.video_available:
+        if not self.plan or not self.plan.get("available"):
+            return
+        if not self.ids.player.supports(self.plan.get("media_kind", "video")):
             return
         if self.ids.player.is_playing:
             self.ids.player.pause()
@@ -1717,10 +1926,10 @@ class ReportScreen(Screen):
         if not self.day:
             return
         if self.plan and self.plan.get("recording"):
-            app.show_modal("监测进行中", "停止监测并完成媒体写入后即可回放音视频。")
+            app.show_modal("监测进行中", "停止监测并完成媒体写入后即可回放音频片段。")
             return
-        if not self.ids.player.video_available:
-            app.show_modal("播放器不可用", "当前环境缺少视频解码 Provider，无法回放；事件列表与导出仍可用。")
+        if not self.ids.player.supports(self._kind_for()):
+            app.show_modal("播放器不可用", "当前环境缺少媒体解码 Provider，无法回放；事件列表与导出仍可用。")
             return
         ev = next((e for e in self.day.get("events", []) if e["id"] == event_id), None)
         if ev is None:
@@ -1739,7 +1948,7 @@ class ReportScreen(Screen):
             return
         # 模式 A：每个事件对应独立片段，切换到该事件的回放计划
         if not self._event_can_play(ev):
-            app.show_modal("无法回放", "该事件没有已生成的音视频片段（可能未开启保存媒体或片段仍在编码）。")
+            app.show_modal("无法回放", "该事件没有已生成的音频/视频片段（可能未开启保存媒体或片段仍在编码）。")
             return
         if self.plan and self.plan.get("media_path") == ev.get("media_path") and self.plan.get("available"):
             base_ts = self.plan.get("base_ts")
@@ -2031,6 +2240,7 @@ class SleepWatcherApp(App):
         # 主线程（有 Java 栈帧）预加载 AudioBridge；采集线程是纯 native 线程，
         # pyjnius 的 FindClass 会回退到 system classloader 而看不到 APK 里的类。
         warmup_audio_bridge()
+        warmup_audio_player()
         self._do_auto_cleanup()
         self.refresh_storage_texts()
         self._sync_settings_screen()
@@ -2825,7 +3035,14 @@ class SleepWatcherApp(App):
                         lines = []
                         uri_count = sum(1 for r in good if str(r.get("exported", "")).startswith("content://"))
                         if uri_count:
-                            lines.append(f"已保存 {uri_count} 个媒体文件到系统相册 Movies/SleepWatcher。")
+                            audio_uri = sum(1 for r in good
+                                            if r.get("kind") == "audio"
+                                            and str(r.get("exported", "")).startswith("content://"))
+                            video_uri = uri_count - audio_uri
+                            if audio_uri:
+                                lines.append(f"已保存 {audio_uri} 个音频片段到系统「下载/SleepWatcher」。")
+                            if video_uri:
+                                lines.append(f"已保存 {video_uri} 个视频到系统相册 Movies/SleepWatcher。")
                         for r in good:
                             loc = str(r.get("exported", ""))
                             if not loc.startswith("content://"):

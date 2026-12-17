@@ -30,6 +30,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Iterable, Optional
 
+from audio_player import media_kind, media_mime, wav_duration_seconds
 from event_engine import EVENT_META, EVENT_TYPES, event_label, normalize_event
 
 # --------------------------------------------------------------------------- 配置
@@ -967,8 +968,12 @@ class StorageManager:
                     results.append({"path": rel, "ok": False, "error": "媒体文件不存在或为空"})
                     continue
                 filename = f"SleepWatcher_{date_str}_{abs_path.name}"
-                location = self._publish_mediastore(abs_path, filename, "video/webm", is_video=True)
-                results.append({"path": rel, "ok": True, "exported": location})
+                # WAV 是纯音频：必须用 audio/* mime 并写入下载目录，不能被当成视频塞进相册
+                kind = media_kind(rel)
+                location = self._publish_mediastore(
+                    abs_path, filename, media_mime(rel), is_video=(kind == "video")
+                )
+                results.append({"path": rel, "ok": True, "exported": location, "kind": kind})
             except Exception as exc:  # 单个失败不影响其他文件
                 results.append({"path": rel, "ok": False, "error": str(exc)})
         return results
@@ -1001,6 +1006,7 @@ class StorageManager:
             "recording": active,
             "reason": "",
             "media_path": None,
+            "media_kind": "video",
             "abs_path": None,
             "base_ts": None,
             "duration": 0.0,
@@ -1031,6 +1037,7 @@ class StorageManager:
                 "base_ts": base_ts,
                 "duration": duration,
                 "markers": markers,
+                "media_kind": media_kind(clip["path"]),
             })
             if focus:
                 plan["play_start_seconds"] = max(0.0, min(duration, focus["start_ts"] - base_ts))
@@ -1071,6 +1078,7 @@ class StorageManager:
                 "base_ts": base_ts,
                 "duration": duration,
                 "markers": markers,
+                "media_kind": media_kind(focus["media_path"]),
                 "play_start_seconds": max(0.0, min(duration, focus["start_ts"] - base_ts)),
             })
 
@@ -1079,6 +1087,20 @@ class StorageManager:
             if abs_path.is_file() and abs_path.stat().st_size > 0:
                 plan["abs_path"] = str(abs_path)
                 plan["available"] = True
+                plan["media_kind"] = media_kind(plan["media_path"])
+                if plan["media_kind"] == "audio":
+                    # WAV 头里的帧数是最可信的时长；用它校准标记位置与进度条分母，
+                    # 避免事件 wallclock 时间戳与真实采样秒数出现微小漂移。
+                    real = wav_duration_seconds(abs_path)
+                    if real > 0.1:
+                        for item in plan["markers"]:
+                            off = max(0.0, min(real, float(item["offset_seconds"])))
+                            end = max(off, min(real, float(item["end_offset_seconds"])))
+                            item["offset_seconds"] = off
+                            item["end_offset_seconds"] = end
+                            item["fraction"] = off / real
+                        plan["duration"] = real
+                        plan["play_start_seconds"] = max(0.0, min(real, plan["play_start_seconds"]))
             else:
                 plan["reason"] = "media_missing"
         except StorageError:
