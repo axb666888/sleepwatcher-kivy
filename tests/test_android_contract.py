@@ -156,8 +156,11 @@ def test_workflow_syncs_cached_java_bridges():
     text = wf.read_text(encoding="utf-8")
     assert "- name: Sync local Java bridges into cached dist" in text
     assert 'DIST="$PLATFORM/dists/sleepwatcher"' in text
-    assert '"$DIST/src/main/java/org/sleepwatcher"' in text
+    # p4a 把 javaclass_dir 复制成 src/main/java/<dist_name>/，
+    # 目标必须是带 sleepwatcher/ 段的路径，否则会出现两份同包源码。
+    assert '"$DIST/src/main/java/sleepwatcher/org/sleepwatcher"' in text
     assert '"$JAVACLASSES/org/sleepwatcher"' in text
+    assert 'rm -rf "$DIST/src/main/java/org/sleepwatcher"' in text
     assert "cp -a ci/recipes/audiobridge/java/org/sleepwatcher/." in text
     assert "cp -a ci/recipes/camerabridge/java/org/sleepwatcher/." in text
     assert 'rm -f "$dest"/*.java "$dest"/*.class' in text

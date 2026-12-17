@@ -228,7 +228,12 @@ jobs:
           PLATFORM=".buildozer/android/platform/build-arm64-v8a"
           DIST="$PLATFORM/dists/sleepwatcher"
           JAVACLASSES="$PLATFORM/build/javaclasses/sleepwatcher"
-          for dest in "$DIST/src/main/java/org/sleepwatcher" \
+          # p4a copies javaclass_dir into the dist as
+          # src/main/java/<dist_name>/, hence the "sleepwatcher/" segment.
+          # Never sync into src/main/java/org/... : that creates a second
+          # org.sleepwatcher.* source tree and javac reports duplicate class.
+          rm -rf "$DIST/src/main/java/org/sleepwatcher"
+          for dest in "$DIST/src/main/java/sleepwatcher/org/sleepwatcher" \
                       "$JAVACLASSES/org/sleepwatcher"; do
             if [ -d "$dest" ]; then
               rm -f "$dest"/*.java "$dest"/*.class
