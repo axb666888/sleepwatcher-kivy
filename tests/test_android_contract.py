@@ -53,6 +53,11 @@ def test_github_actions_workflow_contract():
     assert "python3==3.11.9" in reqs and "hostpython3==3.11.9" in reqs
     assert "pyyaml" not in reqs
     assert len(app["p4a.commit"].strip()) == 40
+    assert app["p4a.local_recipes"].strip() == "./ci/recipes"
+    recipe = ROOT / "ci" / "recipes" / "python3" / "__init__.py"
+    assert recipe.is_file()
+    recipe_text = recipe.read_text(encoding="utf-8")
+    assert "ac_cv_func_getgrgid=no" in recipe_text and "ac_cv_func_getgrgid_r=no" in recipe_text
 
 
 def test_foreground_service_file_is_self_contained():

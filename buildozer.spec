@@ -11,7 +11,7 @@ package.domain = org
 source.dir = .
 source.include_exts = py,kv,yaml,json,tflite,task,bin,so,ttf,otf,md,txt,png
 # tests 与开发期数据不进 APK；FFmpeg/whisper 二进制由 native libs 通道打包，不重复进 assets
-source.exclude_dirs = tests, .git, .github, .workbuddy, __pycache__, bin, data, exports, logs, tmp, .pytest_cache, _preview
+source.exclude_dirs = tests, ci, .git, .github, .workbuddy, __pycache__, bin, data, exports, logs, tmp, .pytest_cache, _preview
 source.exclude_patterns = assets/ffmpeg-android/arm64-v8a/*.so, assets/ffmpeg-android/arm64-v8a/*.a
 
 version = 1.0.0
@@ -59,6 +59,8 @@ android.logcat_filters = *:S python:D
 # （包含 services 的 foregroundServiceType 支持，以及 opencv 4.12 / ffmpeg 8.0.1 / ffpyplayer 4.5.1 recipe）
 p4a.branch = develop
 p4a.commit = 9205f9f4ba8596f55dd2842750b42f3b5729ca2f
+# 本地 recipe 覆盖：python3 recipe 关闭 grp 模块探测，规避 Android API < 26 的 grp.h 隐式声明编译错误
+p4a.local_recipes = ./ci/recipes
 
 [buildozer]
 log_level = 2
