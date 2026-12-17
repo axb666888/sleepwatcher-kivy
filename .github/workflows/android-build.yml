@@ -34,10 +34,26 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
           python -m pip install --upgrade pip
-          python -m pip install pytest numpy pillow pyyaml opencv-python-headless
+          python -m pip install pytest pytest-timeout numpy pillow pyyaml opencv-python-headless
 
       - name: Run pytest
-        run: python -m pytest -q
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONFAULTHANDLER: "1"
+        run: |
+          set -o pipefail
+          timeout --signal=ABRT 240s \
+            python -u -X faulthandler -m pytest -vv -q \
+            --timeout=30 --timeout-method=signal 2>&1 | tee pytest.log
+
+      - name: Upload pytest log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-log
+          path: pytest.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   build-apk:
     name: Build debug APK (arm64-v8a)
