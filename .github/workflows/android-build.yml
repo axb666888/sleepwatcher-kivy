@@ -187,6 +187,26 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-buildozer-
 
+      - name: Refresh cached FFmpeg artifacts on recipe version change
+        run: |
+          set -euo pipefail
+          OTHER=".buildozer/android/platform/build-arm64-v8a/build/other_builds"
+          # ci/recipes/ffmpeg 固定为 FFmpeg n6.1.2 (LIBAVCODEC_VERSION_MAJOR 60)。
+          # 缓存里若残留 FFmpeg 8 的产物，p4a 的 should_build() 会直接跳过，
+          # 导致 ffpyplayer 仍链接到 FFmpeg 8 而编译失败，因此这里强制清理。
+          need_clean=0
+          for vh in $(find "$OTHER" -path "*ffmpeg*/include/libavcodec/version.h" -print 2>/dev/null); do
+            if ! grep -q "LIBAVCODEC_VERSION_MAJOR 60" "$vh"; then
+              echo "cached FFmpeg mismatch: $vh"
+              need_clean=1
+            fi
+          done
+          if [ "$need_clean" = "1" ]; then
+            rm -rf "$OTHER"/ffmpeg* "$OTHER"/ffpyplayer*
+            echo "removed stale ffmpeg/ffpyplayer build artifacts"
+          fi
+          echo "ffmpeg recipe version: $(grep -m1 'version = ' ci/recipes/ffmpeg/__init__.py)"
+
       - name: Build APK
         run: |
           set -o pipefail

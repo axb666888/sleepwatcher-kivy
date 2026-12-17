@@ -75,6 +75,13 @@ def test_github_actions_workflow_contract():
     ffpy_text = ffpy.read_text(encoding="utf-8")
     assert "AVFFT_COMPAT_HEADER" in ffpy_text and "libavcodec/avfft.h" in ffpy_text
     assert (ROOT / "ci" / "recipes" / "ffpyplayer" / "setup.py.patch").is_file()
+    assert "version = 'v4.5.4'" in ffpy_text
+    # FFmpeg 8 与 ffpyplayer 不兼容：本地 recipe 固定 FFmpeg n6.1.2
+    ffmpeg_recipe = ROOT / "ci" / "recipes" / "ffmpeg" / "__init__.py"
+    assert ffmpeg_recipe.is_file()
+    assert "version = 'n6.1.2'" in ffmpeg_recipe.read_text(encoding="utf-8")
+    assert (ROOT / "ci" / "recipes" / "ffmpeg" / "patches" / "configure.patch").is_file()
+    assert "Refresh cached FFmpeg artifacts" in text
 
 
 def test_foreground_service_file_is_self_contained():

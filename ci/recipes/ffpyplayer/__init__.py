@@ -31,7 +31,7 @@ void av_rdft_calc(RDFTContext *, float *);
 
 
 class FFPyPlayerRecipe(PyProjectRecipe):
-    version = 'v4.5.1'
+    version = 'v4.5.4'
     url = 'https://github.com/matham/ffpyplayer/archive/{version}.zip'
     depends = ['python3', 'sdl2', 'ffmpeg']
     patches = ["setup.py.patch"]
