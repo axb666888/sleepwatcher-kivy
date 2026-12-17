@@ -1982,6 +1982,8 @@ class SleepWatcherApp(App):
         self._timeline_end = 0.0
         self._timeline_events = []
         self._exporting = False
+        self._audio_seconds = 0.0
+        self._last_sound_label = None
         self.storage = StorageManager()
         self.store = ConfigStore(BASE_DIR / "config.yaml", self.storage.root)
         self.controller = MonitorController(self, self.storage, self.store)
@@ -2269,7 +2271,14 @@ class SleepWatcherApp(App):
             self.battery_status_text = "电池优化：尚未忽略，建议点击「忽略电池优化」"
 
     def on_engine_status(self, info: dict):
+        info = info or {}
+        try:
+            self._audio_seconds = float(info.get("audio_seconds") or 0.0)
+        except (TypeError, ValueError):
+            pass
         self.refresh_engine_notice(info)
+        if self._last_sound_label:
+            self.on_sound_state(self._last_sound_label, {})
 
     def refresh_engine_notice(self, status: dict):
         status = status or {}
@@ -2309,8 +2318,8 @@ class SleepWatcherApp(App):
             except Exception:
                 ff_ok = True
             if not ff_ok:
-                parts.append("FFmpeg 不可用")
-                warn = True
+                # 无 FFmpeg 时录制自动降级为纯 Python WAV，属于可用功能而非故障
+                parts.append("音频片段 WAV")
         notice = " · ".join(parts) if parts else "全本地离线"
         if warn:
             notice = "备用模式：" + notice
@@ -2595,7 +2604,10 @@ class SleepWatcherApp(App):
 
     def on_sound_state(self, label: str, probs: dict):
         mapping = {"silence": "安静", "noise": "环境噪音", "snore": "疑似打鼾", "speech": "人声候选"}
-        self.sound_state_text = f"当前声学：{mapping.get(label, label)}"
+        self._last_sound_label = label
+        secs = int(self._audio_seconds or 0.0)
+        suffix = f" · 已采集 {secs}s" if secs > 0 else ""
+        self.sound_state_text = f"当前声学：{mapping.get(label, label)}{suffix}"
 
     def on_events_update(self, snapshot, stats: dict):
         now = time.time()

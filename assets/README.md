@@ -9,7 +9,7 @@ Android FFmpeg 属于第三方编译产物/权重，受体积与许可证限制�
 | `tflite/ced_tiny.tflite` | 音频分类降级为启发式（频谱/周期性）备用算法，仍可产生打鼾/人声候选 |
 | `tflite/pose.tflite` | 体动检测降级为帧差备用算法，体动曲线/翻身仍可用 |
 | `whisper/ggml-*.bin` + `libwhisper.so` | 不做梦话文字转写，不产生「梦话」事件；打鼾/翻身不受影响 |
-| `arm64-v8a/libffmpeg.so` | 不保存媒体片段（事件仍正常写入 JSON/CSV），界面提示 FFmpeg 不可用 |
+| `arm64-v8a/libffmpeg.so` | 音频片段自动降级为 16kHz WAV（事件与片段仍正常写入 JSON，可回放）；不产出含视频的 WebM |
 
 > 本项目**仅作娱乐参考，非医疗设备**。不要将识别结果用于任何医疗诊断或治疗。
 
@@ -79,7 +79,7 @@ assets/ffmpeg-android/arm64-v8a/libwhisper.so   # Android 可执行文件（见�
 - `buildozer.spec` 的 `android.add_libs_arm64_v8a` 把该 `.so` 放入 nativeLibraryDir；
   `recorder.py::locate_ffmpeg_binary` 在 Android 上优先查找 `nativeLibraryDir/libffmpeg.so`。
 - 验证命令（PC Linux/Android 均可）：`ffmpeg -hide_banner -encoders | grep -E "libvpx|libopus"`。
-  缺少任一编码器时 App 会提示「FFmpeg 缺少 WebM 编码器」并停止保存媒体。
+  FFmpeg 缺失或缺少任一编码器时自动降级为 WAV 音频片段，不会中断事件识别与保存。
 - PC 调试不需要 Android 二进制：安装系统 FFmpeg 即可（`ffmpeg -version` 可运行）。
 
 ## 5. 字体

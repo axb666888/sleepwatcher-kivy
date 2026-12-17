@@ -16,8 +16,8 @@ Android 本地离线睡眠监测 App（Python 3.11 + Kivy + 本地 TFLite + whis
 - **视频动作管线**：Pose TFLite 33 关键点（缺失时帧差备用）→ 关键点位移**中位数** ×100 作为动作分数 → 连续 3 帧 ≥ 阈值（默认 12.0）判定「体动 / 翻身」，过滤单点抖动。
 - **事件引擎**：同类型重叠或间隔 ≤ `min_event_gap_seconds` 的检测合并、去抖动；不同类型（如同时打鼾+翻身）独立；统一 JSON 字段（起止时间戳、类型、置信度、媒体路径、梦话文本）。
 - **双录制模式（单选）**：
-  - **模式 A · 事件触发**：音频/视频内存环形预缓冲（1~5s 可配）→ 事件触发后写出「预缓冲 + 触发后 5s」独立 `.webm`（VP8 + Opus），安静时不写视频。
-  - **模式 B · 整夜连续**：单个 FFmpeg 进程持续写一条 `.webm`（视频 MJPEG 走 stdin、音频 PCM 走 `127.0.0.1` 临时 TCP，两路使用一致的起始时间轴）；事件只写入 JSON 标记，不切分视频。
+  - **模式 A · 事件触发**：音频/视频内存环形预缓冲（1~5s 可配）→ 事件触发后写出「预缓冲 + 触发后 5s」独立 `.webm`（VP8 + Opus），安静时不写视频。**无 FFmpeg 时自动降级为纯 Python WAV**：每个事件写一条 16kHz/单声道/PCM16 `.wav` 并回填 `media_path`，不依赖任何外部二进制。
+  - **模式 B · 整夜连续**：单个 FFmpeg 进程持续写一条 `.webm`（视频 MJPEG 走 stdin、音频 PCM 走 `127.0.0.1` 临时 TCP，两路使用一致的起始时间轴）；事件只写入 JSON 标记，不切分视频。**无 FFmpeg 时降级为一条连续 WAV**。两种格式的片段都能在报告页由 ffpyplayer 直接回放。
 - **存储管理**：App 私有目录按 `data/YYYY-MM-DD/` 存放 `events.json` 与 `clips/`；原子写入；损坏元数据自动隔离（`events.corrupt.*.json`）；可关闭媒体保存；自动清理（3/7/14/30 天或关闭）；剩余空间预估；可用空间低于 80 MB 时自动停止并提示。
 - **四个页面**：
   1. 监测主页：状态/模式/统计 → 摄像头预览 → 滚动波形 + 体动曲线 + 时间标尺 → 横向时间轴色块 → 灵敏度滑块 → 开始/停止、报告、设置。
@@ -45,7 +45,7 @@ sleepwatcher/
 │   ├── whisper/                # ggml-tiny-q5_1.bin（需自行放入）
 │   ├── ffmpeg-android/arm64-v8a/  # libffmpeg.so, libwhisper.so（需自行放入）
 │   └── fonts/                  # 内置 Noto Sans SC 字体 + OFL 许可证
-├── tests/                      # 71 个 pytest 用例（存储/事件/管线/FFmpeg 录制/Android 契约/GitHub Actions）
+├── tests/                      # 78 个 pytest 用例（存储/事件/管线/FFmpeg 录制/Android 契约/GitHub Actions）
 ├── config.yaml
 ├── requirements.txt            # PC 依赖
 ├── buildozer.spec              # Android 打包配置
@@ -56,7 +56,7 @@ sleepwatcher/
 
 > ⚠️ **外部资产未随源码附带**：4 类 CED-tiny / 单模型 33 关键点 `pose.tflite` / whisper 量化模型 /
 > arm64 FFmpeg 与 whisper.cpp 可执行文件因体积、许可证与仓库限制未包含。缺少时 App 会显示「备用模式」
-> 并继续工作（启发式音频、帧差体动），但录制/梦话需按 [`assets/README.md`](assets/README.md) 放入资产后才完整。
+> 并继续工作（启发式音频、帧差体动）；**音频片段录制自动降级为 WAV，不需要 FFmpeg**。补齐资产后按 [`assets/README.md`](assets/README.md) 可获得 WebM 视频片段与梦话文字转写。
 > 本仓库已在 PC 用真实 FFmpeg + 合成/注入数据验证全链路。Android 端已提供 **GitHub Actions 自动构建 APK**（`.github/workflows/android-build.yml`，Ubuntu 22.04 + buildozer 1.6.0 + p4a 固定提交）；本机 Windows 虽有完整 Android SDK（`D:\dev\android-sdk`），但 buildozer/p4a 不支持 Windows 构建主机，故未在本机直接编包；**真机功能测试仍需安装构建产物后按下方 8 条执行**。
 
 ## PC 调试
@@ -221,8 +221,10 @@ default_record_mode: "event"   # event / continuous
 <root>/data/2026-12-17/
   events.json          # 事件 + 片段元数据；原子替换写入
   clips/
-    clip_0001_snore.webm             # 模式 A
-    continuous_<epoch_ms>.webm       # 模式 B
+    clip_0001_snore.webm             # 模式 A（有 FFmpeg）
+    clip_0001_snore.wav              # 模式 A（无 FFmpeg，WAV 降级）
+    continuous_<epoch_ms>.webm       # 模式 B（有 FFmpeg）
+    continuous_<epoch_ms>.wav        # 模式 B（无 FFmpeg，WAV 降级）
 <root>/tmp/            # 编码临时文件（启动时清理 6 小时前遗留）
 <root>/logs/           # FFmpeg 日志（密码/隐私内容不写入）
 ```
@@ -248,7 +250,7 @@ default_record_mode: "event"   # event / continuous
 - **非医疗设备**；不能替代多导睡眠监测（PSG）或专业建议。鼾声/梦话/翻身识别为启发式/轻量模型结果，存在漏报误报。
 - 开源仓库默认**不含**训练权重与 Android 二进制（见 `assets/README.md`）；需要自备满足契约的模型/二进制才能获得完整 AI、录制与转写能力。`CED-tiny` 公开权重为 527 类 AudioSet，需要微调导出为 4 类；官方 `pose_landmarker_lite.task` 是多模型任务包，不能直接当单模型 `pose.tflite`。
 - 无资产时 App 会自动降级（启发式音频 / 帧差体动 / 无梦话文本 / 不保存媒体），并在监测页底部与保存弹窗中如实提示。
-- 本机（Windows 11）已实际验证：71 项 pytest（含真实 FFmpeg 编码模式 A/B）、Kivy 桌面端真实启动/10 秒校准/停止、`ffpyplayer` 回放（播放/暂停/拖动/事件标记跳转）、导出、历史趋势与设置页。**APK 构建**已配置 GitHub Actions 自动完成（推送后运行）；**未验证**：Android 真机/模拟器上的 `AudioRecord` 采集、TFLite Java 桥接、`ffpyplayer` 播放器 recipe、前台服务与厂商保活——需安装 CI 产物后按上面 8 条验收。
+- 本机（Windows 11）已实际验证：78 项 pytest（含真实 FFmpeg 编码模式 A/B 与无 FFmpeg 的 WAV 降级）、Kivy 桌面端真实启动/10 秒校准/停止、`ffpyplayer` 回放（播放/暂停/拖动/事件标记跳转）、导出、历史趋势与设置页。**APK 构建**已配置 GitHub Actions 自动完成（推送后运行）；**未验证**：Android 真机/模拟器上的 `AudioRecord` 采集、TFLite Java 桥接、`ffpyplayer` 播放器 recipe、前台服务与厂商保活——需安装 CI 产物后按上面 8 条验收。
 - Android 10+ 私有目录与 scoped storage 限制下，媒体导出通过 MediaStore 写入公共目录；个别 ROM 的 MediaStore 行为差异可能需要按日志调整（失败时会退回 App 私有 `exports/` 目录并返回路径）。
 - 国内厂商省电/自启动策略可能在熄屏后终止进程，无法 100% 保证整夜连续运行；请按设置页提示设置后台白名单并保持充电。
 - 不包含助眠音乐、闹钟、社交、广告、账号、云上传、睡眠分期或穿戴设备对接（按需求明确禁止）。

@@ -1084,6 +1084,7 @@ class AudioPipeline:
         self._last_progress_bucket = -1
         self.last_probs: dict = {}
         self._audio_bytes = 0
+        self._class_window_count = 0
         self.source_error = ""
 
     # ------------------------------------------------------------- 状态查询
@@ -1213,6 +1214,7 @@ class AudioPipeline:
         self._raw_q = queue.Queue()
         self.last_probs = {}
         self._audio_bytes = 0
+        self._class_window_count = 0
         self.source_error = ""
 
     # ------------------------------------------------------------- 数据链路
@@ -1371,6 +1373,13 @@ class AudioPipeline:
             probs.setdefault(key, 0.0)
         self.last_probs = probs
         top_label = max(AUDIO_LABELS, key=lambda k: probs.get(k, 0.0))
+        # 每 10 个 1s 窗口输出一次诊断并刷新状态（UI 采集秒数也由此推进）
+        self._class_window_count += 1
+        if self._class_window_count % 10 == 0:
+            summary = " ".join(f"{k}={probs.get(k, 0.0):.3f}" for k in AUDIO_LABELS)
+            _log(f"声学诊断 #{self._class_window_count}: top={top_label} {summary} "
+                 f"gate={self.gate_rms:.1f} 采集={self._samples_done / SAMPLE_RATE:.0f}s")
+            self._emit_status()
         if self.on_classification:
             try:
                 self.on_classification(win_end, top_label, probs)

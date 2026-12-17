@@ -1,15 +1,18 @@
-"""FFmpeg 封装与两种录制模式。
+"""FFmpeg 封装与两种录制模式，以及无 FFmpeg 时的 WAV 降级。
 
 模式 A（event）：
     音频/视频分片同时进入内存环形预缓冲；事件触发后，把「预缓冲 + 触发后 N 秒」
-    写成独立 webm 片段，异步编码并回填事件 media_path。
+    写成独立片段，异步编码并回填事件 media_path。
 
 模式 B（continuous）：
     单个 FFmpeg 进程持续写入一条 webm。视频帧走 stdin(MJPEG pipe)，音频 PCM 走
     127.0.0.1 临时 TCP 流；两路都使用 wallclock 时间戳以保持长时间音画同步。
     事件只标记到 events.json，不切分视频。
 
-FFmpeg 不可用或编码失败时不会阻断事件识别：回调 on_error 上报，事件照常保存。
+FFmpeg 不可用（Android 包默认不含该外部资产）时自动降级为纯 Python WAV：
+    模式 A 每个事件写一条 16kHz/单声道/PCM16 的 .wav；模式 B 写一条连续 .wav。
+    WAV 由标准库 wave 生成，不依赖任何二进制；ffpyplayer 内置解码可直接回放。
+    事件识别与 events.json 记录在任何情况下都不会被录制失败阻断。
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ import tempfile
 import threading
 import time
 import uuid
+import wave
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -271,6 +275,7 @@ class _ClipJob:
     last_audio_seq: int = 0
     last_video_seq: int = 0
     finalizing: bool = False
+    wav_fallback: bool = False
     job_id: str = field(default_factory=lambda: uuid.uuid4().hex[:10])
 
 
@@ -411,10 +416,8 @@ class EventClipRecorder:
 
             if self._ffmpeg_ready is None:
                 self._ffmpeg_ready = self._check_ffmpeg()
-            if not self._ffmpeg_ready[0]:
-                self._report_error(self._ffmpeg_ready[1])
-                return
-
+            ffmpeg_ok = bool(self._ffmpeg_ready[0])
+            # 关键：FFmpeg 缺失时不再直接放弃片段，仍收集音频供 WAV 降级编码
             window_start = start_ts - self.pre_buffer_seconds
             trigger_ts = max(now, end_ts)
             cap_until = window_start + MAX_CLIP_SECONDS
@@ -424,6 +427,7 @@ class EventClipRecorder:
                 event_id=str(event_id), event_type=str(event_type), date_str=self.date_str,
                 window_start=window_start, trigger_ts=trigger_ts,
                 capture_until=capture_until, cap_until=cap_until,
+                wav_fallback=not ffmpeg_ok,
             )
             audio_snap = self._audio_ring.snapshot(window_start, now + 1e-3)
             video_snap = self._video_ring.snapshot(window_start, now + 1e-3)
@@ -481,7 +485,62 @@ class EventClipRecorder:
             self._submit_job_locked(job)
 
     # ------------------------------------------------------------- 片段编码
+    def _encode_wav_job(self, job: _ClipJob):
+        """无 FFmpeg 时把事件音频写成 16kHz/单声道/PCM16 WAV（纯标准库）。"""
+        audio_units = [u for u in job.audio_units if u.data]
+        tmp_files: list[Path] = []
+        try:
+            if not audio_units:
+                return
+            self.tmp_dir.mkdir(parents=True, exist_ok=True)
+            rel_path, abs_path = self.storage.reserve_clip_path(
+                job.date_str, prefix="clip", event_type=job.event_type, ext="wav"
+            )
+            part_output = self.tmp_dir / f"clip_{job.job_id}.wav.part"
+            tmp_files.append(part_output)
+            with wave.open(str(part_output), "wb") as writer:
+                writer.setnchannels(1)
+                writer.setsampwidth(2)
+                writer.setframerate(SAMPLE_RATE)
+                writer.writeframes(b"".join(u.data for u in audio_units))
+            if part_output.stat().st_size < 128:
+                raise RecorderError("WAV 片段为空")
+            abs_path.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(part_output, abs_path)
+            clip = {
+                "path": rel_path,
+                "kind": "clip",
+                "event_id": job.event_id,
+                "start_ts": float(min(u.ts_start for u in audio_units)),
+                "end_ts": float(max(u.ts_end for u in audio_units)),
+                "size_bytes": int(abs_path.stat().st_size),
+            }
+            updated_event = None
+            try:
+                updated_event = self.storage.attach_clip(job.date_str, job.event_id, clip)
+            except Exception as exc:
+                self._report_error(f"WAV 片段元数据写入失败: {exc}")
+            if self.on_clip_ready:
+                try:
+                    self.on_clip_ready(clip, updated_event)
+                except Exception:
+                    pass
+        except Exception as exc:
+            self._report_error(f"事件音频 WAV 保存失败: {exc}")
+        finally:
+            for path in tmp_files:
+                try:
+                    if path.exists():
+                        path.unlink()
+                except OSError:
+                    pass
+            with self._lock:
+                job.audio_units.clear()
+                job.video_units.clear()
+
     def _encode_job(self, job: _ClipJob):
+        if job.wav_fallback:
+            return self._encode_wav_job(job)
         audio_units = list(job.audio_units)
         video_units = list(job.video_units)
         tmp_files: list[Path] = []
@@ -636,6 +695,8 @@ class ContinuousRecorder:
         self._tmp_output: Optional[Path] = None
         self._frame_count = 0
         self._audio_bytes = 0
+        self._wav_mode = False
+        self._wav_writer = None
 
     # ------------------------------------------------------------- 生命周期
     def start_session(self, started_at: Optional[float] = None):
@@ -644,6 +705,8 @@ class ContinuousRecorder:
             self._started = False
             self._starting = False
             self._failed = False
+            self._wav_mode = False
+            self._wav_writer = None
             self._error_reported = False
             self._session_started_at = float(started_at if started_at is not None else self.clock())
             self._first_media_ts = None
@@ -673,14 +736,13 @@ class ContinuousRecorder:
 
     # ------------------------------------------------------------- 启动 FFmpeg
     def _check_ffmpeg_locked(self) -> bool:
+        """FFmpeg 缺失时不再判定为失败，而是切到纯 Python WAV 连续录制。"""
         if self.ffmpeg_bin is None:
-            self._failed = True
-            self._report_error("未找到 FFmpeg 可执行文件，事件仍会记录，但无法连续录制音视频", once=True)
+            self._wav_mode = True
             return False
         ok, reason, _version = probe_ffmpeg(str(self.ffmpeg_bin))
         if not ok:
-            self._failed = True
-            self._report_error(f"{reason}，事件仍会记录，但无法连续录制音视频", once=True)
+            self._wav_mode = True
             return False
         return True
 
@@ -692,8 +754,15 @@ class ContinuousRecorder:
             self._starting = True
         try:
             if not self._check_ffmpeg_locked():
+                if self._wav_mode:
+                    self._start_wav(trigger_ts)
+                    with self._lock:
+                        self._started = True
+                        self._starting = False
+                    return True
                 with self._lock:
                     self._starting = False
+                    self._failed = True
                 return False
             self._start_ffmpeg(has_video, trigger_ts)
             with self._lock:
@@ -707,6 +776,46 @@ class ContinuousRecorder:
             self._report_error(f"连续录制启动失败: {exc}", once=True)
             self._cleanup_failed_resources()
             return False
+
+    def _start_wav(self, trigger_ts: float):
+        """连续模式的 WAV 降级：一条持续写入的 16kHz/单声道/PCM16 文件。"""
+        self.tmp_dir.mkdir(parents=True, exist_ok=True)
+        rel_path, abs_path = self.storage.reserve_continuous_path(
+            self.date_str, self._session_started_at, ext="wav"
+        )
+        tmp_output = self.tmp_dir / f"continuous_{uuid.uuid4().hex}.wav"
+        writer = wave.open(str(tmp_output), "wb")
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(SAMPLE_RATE)
+        first_ts = None
+        while self._prestart_audio:
+            data, ts_start, ts_end = self._prestart_audio.popleft()
+            writer.writeframes(data)
+            first_ts = ts_start if first_ts is None else min(first_ts, ts_start)
+            self._last_audio_end = ts_end if self._last_audio_end is None else max(self._last_audio_end, ts_end)
+            self._audio_bytes += len(data)
+        self._prestart_bytes = 0
+        self._wav_writer = writer
+        self._tmp_output = tmp_output
+        self._rel_path = rel_path
+        self._abs_path = abs_path
+        self._video_enabled = False
+        self._first_media_ts = first_ts if first_ts is not None else trigger_ts
+        self._cmd = []
+
+    def _write_wav_locked(self, pcm: bytes, ts_end: float):
+        writer = self._wav_writer
+        if writer is None or self._failed:
+            return
+        try:
+            writer.writeframes(pcm)
+        except Exception as exc:
+            self._failed = True
+            self._report_error(f"连续 WAV 写入失败: {exc}", once=True)
+            return
+        self._last_audio_end = float(ts_end) if self._last_audio_end is None else max(self._last_audio_end, float(ts_end))
+        self._audio_bytes += len(pcm)
 
     def _start_ffmpeg(self, has_video: bool, trigger_ts: float):
         self.tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -835,6 +944,9 @@ class ContinuousRecorder:
             if not self._active or not self.save_media or self._failed:
                 return
             if self._started:
+                if self._wav_mode:
+                    self._write_wav_locked(bytes(pcm), ts_end)
+                    return
                 # 已启动：边界内音频直接进入发送队列
                 self._enqueue_audio_locked(bytes(pcm), ts_end)
                 return
@@ -924,6 +1036,13 @@ class ContinuousRecorder:
             proc, stdin, audio_queue, audio_thread = self._proc, self._stdin, self._audio_queue, self._audio_thread
             video_queue, video_thread = self._video_queue, self._video_thread
             failed = self._failed
+            if self._wav_mode and self._wav_writer is not None:
+                # 先 close 写全 WAV 头，后面的通用收尾逻辑会 os.replace 并登记 clip
+                try:
+                    self._wav_writer.close()
+                except Exception:
+                    pass
+                self._wav_writer = None
         if not started:
             self._cleanup_failed_resources()
             return None

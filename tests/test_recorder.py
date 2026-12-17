@@ -193,26 +193,34 @@ def test_event_clip_audio_only_and_no_media_mode(tmp_path):
     assert storage.load_day("2026-12-15")["clips"] == []
 
 
-def test_event_recorder_ffmpeg_missing_reports_error_without_raising(tmp_path):
+def test_event_recorder_wav_fallback_when_ffmpeg_missing(tmp_path):
+    """FFmpeg 二进制缺失时不再只报错：Recorder 门面也应产出 WAV 片段。"""
     now = [3000.0]
     storage = StorageManager(tmp_path, clock=lambda: now[0])
     storage.start_session("event", started_at=3000.0, date_str="2026-12-14")
     ev = _evt("m1", "snore", 3000.2, 3000.5)
     storage.upsert_event("2026-12-14", ev)
-    errors = []
+    errors, ready = [], []
     rec = Recorder("event", storage, "2026-12-14", {"save_media": True, "pre_buffer_seconds": 1},
                    root=tmp_path, assets_dir=tmp_path / "assets",
                    ffmpeg_bin=str(tmp_path / "missing_ffmpeg"), on_error=errors.append,
+                   on_clip_ready=lambda c, e: ready.append(c),
                    clock=lambda: now[0], fps=10.0)
     rec.start_session(3000.0)
-    rec.push_audio(pcm_snore(0.1), 3000.0, 3000.1)
+    audio = pcm_snore(0.1)
+    for i in range(30):
+        rec.push_audio(audio, 3000.0 + i * 0.1, 3000.0 + (i + 1) * 0.1)
     rec.trigger_event(ev, True)
     rec.trigger_event(_evt("m2", "turn", 3000.3, 3000.4), True)
-    clip = rec.stop_session(3000.5)
-    assert clip is None
-    assert len(errors) == 1 and "FFmpeg" in errors[0]
-    assert storage.load_day("2026-12-14")["clips"] == []
-    assert storage.load_day("2026-12-14")["events"][0]["id"] == "m1"
+    for i in range(30, 90):
+        rec.push_audio(audio, 3000.0 + i * 0.1, 3000.0 + (i + 1) * 0.1)
+    rec.stop_session(3009.0)
+    assert errors == []
+    day = storage.load_day("2026-12-14")
+    assert len(day["clips"]) == 2 and all(c["path"].endswith(".wav") for c in day["clips"])
+    assert {c["path"] for c in ready} == {c["path"] for c in day["clips"]}
+    m1 = next(e for e in day["events"] if e["id"] == "m1")
+    assert m1["media_path"] and m1["media_path"].endswith(".wav")
 
 
 # --------------------------------------------------------------------------- 模式 B
@@ -280,5 +288,75 @@ def test_continuous_audio_only_fallback_without_camera(tmp_path, monkeypatch):
     info = _probe(storage.resolve_media("2026-12-13", clip["path"]))
     streams = info["streams"]
     assert len(streams) == 1 and streams[0]["codec_type"] == "audio" and streams[0]["codec_name"] == "opus"
+    assert clip["start_ts"] == pytest.approx(t0, abs=0.11)
+    assert clip["end_ts"] == pytest.approx(t0 + 1.2, abs=0.11)
+
+
+# --------------------------------------------------------------------------- 无 FFmpeg 时的 WAV 降级
+def test_event_clip_wav_fallback_without_ffmpeg(tmp_path, monkeypatch):
+    """Android 包不含 FFmpeg 二进制时，事件音频仍必须保存为可回放 WAV。"""
+    import wave
+
+    monkeypatch.setattr(rec_mod, "locate_ffmpeg_binary", lambda *a, **k: None)
+    storage = StorageManager(tmp_path)
+    errors = []
+    t0 = 1000.0
+    storage.start_session("event", started_at=t0, date_str="2026-12-17")
+    rec = EventClipRecorder(storage, "2026-12-17", {"save_media": True}, root=tmp_path,
+                            assets_dir=tmp_path / "assets", on_error=errors.append,
+                            clock=lambda: t0 + 3.0)
+    rec.start_session(t0)
+    audio = pcm_snore(0.1)
+    for i in range(30):
+        rec.push_audio(audio, t0 + i * 0.1, t0 + (i + 1) * 0.1)
+    event = _evt("e1", "snore", start=t0 + 1.0, end=t0 + 1.5)
+    storage.upsert_event("2026-12-17", event)
+    rec.trigger_event(event)
+    # 推到 capture_until（now+post_roll）之后，触发 job 收尾
+    for i in range(30, 100):
+        rec.push_audio(audio, t0 + i * 0.1, t0 + (i + 1) * 0.1)
+    rec.stop_session(t0 + 10.0)
+    assert errors == []
+    day = storage.load_day("2026-12-17")
+    assert len(day["clips"]) == 1
+    clip = day["clips"][0]
+    assert clip["path"].endswith(".wav")
+    stored = next(e for e in day["events"] if e["id"] == "e1")
+    assert stored["media_path"] == clip["path"]
+    wav_path = storage.resolve_media("2026-12-17", clip["path"])
+    with wave.open(str(wav_path), "rb") as reader:
+        assert reader.getnchannels() == 1
+        assert reader.getsampwidth() == 2
+        assert reader.getframerate() == 16000
+        assert reader.getnframes() > 16000
+    storage.finish_session("2026-12-17", ended_at=t0 + 10.0)
+    plan = storage.build_playback_plan(storage.load_day("2026-12-17"))
+    assert plan["available"] is True and plan["media_path"] == clip["path"]
+
+
+def test_continuous_wav_fallback_without_ffmpeg(tmp_path, monkeypatch):
+    monkeypatch.setattr(rec_mod, "locate_ffmpeg_binary", lambda *a, **k: None)
+    monkeypatch.setattr(rec_mod, "CONTINUOUS_GRACE_SECONDS", 0.4)
+    import wave
+
+    storage = StorageManager(tmp_path)
+    errors = []
+    t0 = 5000.0
+    storage.start_session("continuous", started_at=t0, date_str="2026-12-13")
+    rec = ContinuousRecorder(storage, "2026-12-13", {"save_media": True}, root=tmp_path,
+                             assets_dir=tmp_path / "assets", on_error=errors.append,
+                             clock=lambda: t0)
+    rec.start_session(t0)
+    audio = pcm_snore(0.1)
+    for i in range(12):
+        ts = t0 + (i + 1) * 0.1
+        rec.push_audio(audio, ts - 0.1, ts)
+    clip = rec.stop_session(t0 + 1.25)
+    assert errors == []
+    assert clip is not None and clip["kind"] == "continuous"
+    assert clip["path"].endswith(".wav")
+    with wave.open(str(storage.resolve_media("2026-12-13", clip["path"])), "rb") as reader:
+        assert reader.getframerate() == 16000
+        assert reader.getnframes() > 8000
     assert clip["start_ts"] == pytest.approx(t0, abs=0.11)
     assert clip["end_ts"] == pytest.approx(t0 + 1.2, abs=0.11)

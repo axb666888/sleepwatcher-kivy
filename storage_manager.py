@@ -595,18 +595,20 @@ class StorageManager:
             self.save_day(day)
             return rel, abs_path
 
-    def reserve_continuous_path(self, date_str: str, started_at: float):
-        name = f"continuous_{int(started_at * 1000)}.webm"
+    def reserve_continuous_path(self, date_str: str, started_at: float, ext: str = "webm"):
+        """为连续录制分配路径；ext 供无 FFmpeg 时的 WAV 降级使用。"""
+        suffix = f".{ext}"
+        name = f"continuous_{int(started_at * 1000)}{suffix}"
         with self._lock:
             for attempt in range(10):
-                candidate = name if attempt == 0 else name.replace(".webm", f"_{attempt}.webm")
+                candidate = name if attempt == 0 else name.replace(suffix, f"_{attempt}{suffix}")
                 rel = f"clips/{candidate}"
                 day = self.load_day(date_str)
                 existing = {c.get("path") for c in (day or {}).get("clips", [])}
                 abs_path = self.clips_dir(date_str) / candidate
                 if rel not in existing and not abs_path.exists():
                     return rel, abs_path
-            rel = f"clips/continuous_{int(started_at * 1000)}_{uuid.uuid4().hex[:6]}.webm"
+            rel = f"clips/continuous_{int(started_at * 1000)}_{uuid.uuid4().hex[:6]}{suffix}"
             return rel, self.clips_dir(date_str) / os.path.basename(rel)
 
     # ------------------------------------------------------------- 汇总 / 历史

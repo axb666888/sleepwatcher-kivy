@@ -226,3 +226,21 @@ def test_android_assets_dir_fallback_lookup(tmp_path, monkeypatch):
     assert found_wh is not None and found_wh.is_file()
     if found_wh != fallback_wh:
         assert found_wh.parent == tmp_path / "bin"
+
+
+def test_wav_fallback_contract():
+    """Android 包不含 FFmpeg 二进制时，音频片段与连续录制都必须能保存。"""
+    rec_text = (ROOT / "recorder.py").read_text(encoding="utf-8")
+    assert "import wave" in rec_text
+    assert "wav_fallback" in rec_text and "_encode_wav_job" in rec_text
+    assert "_start_wav" in rec_text and "_write_wav_locked" in rec_text
+    assert 'ext="wav"' in rec_text
+    # FFmpeg 缺失时不再直接放弃片段收集
+    assert "FFmpeg 缺失时不再直接放弃片段" in rec_text
+    st_text = (ROOT / "storage_manager.py").read_text(encoding="utf-8")
+    assert "def reserve_continuous_path(self, date_str: str, started_at: float, ext: str =" in st_text
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert "音频片段 WAV" in main_text
+    assert "已采集" in main_text
+    audio_text = (ROOT / "pipeline_audio.py").read_text(encoding="utf-8")
+    assert "声学诊断" in audio_text and "audio_seconds" in audio_text
