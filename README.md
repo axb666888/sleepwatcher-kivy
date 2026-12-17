@@ -95,6 +95,7 @@ python -m pytest -q
 - `test_pipelines.py`：转写清洗、启发式分类（鼾声/语音/噪声/静音）、log-mel、阈值生效、连续两窗打鼾、增量+最终转写、无效文本丢弃、模型缺失降级。
 - `test_motion.py`：低光增强、关键点位移中位数与单点抖动过滤、帧差分数、连续 3 帧确认、无摄像头/推理失败的降级。
 - `test_recorder.py`：环形缓冲、FFmpeg 命令构造、真实 FFmpeg 的模式 A 片段（音视频/纯音频）、模式 B 连续录制（音视频/无摄像头纯音频）、FFmpeg 缺失降级。
+- `test_camera_bridge.py`：NV21→BGR 双路径一致性、Camera2 帧源读循环/错误/启动失败、预热、Android 选源。
 - `test_android_contract.py`：buildozer.spec 权限/服务/依赖契约、GitHub Actions 工作流契约（buildozer 命令/产物上传/Python 版本锁定/p4a 提交固定）、前台服务文件自包含、Android 原生库目录/资产目录二进制查找、PC 降级返回。
 - 依赖系统 `ffmpeg`（含 libvpx、libopus）；缺失时相关用例自动 skip。
 
@@ -256,7 +257,7 @@ default_record_mode: "event"   # event / continuous
 - 开源仓库默认**不含**训练权重与 Android 二进制（见 `assets/README.md`）；需要自备满足契约的模型/二进制才能获得完整 AI、录制与转写能力。`CED-tiny` 公开权重为 527 类 AudioSet，需要微调导出为 4 类；官方 `pose_landmarker_lite.task` 是多模型任务包，不能直接当单模型 `pose.tflite`。
 - 无资产时 App 会自动降级（启发式音频 / 帧差体动 / 无梦话文本 / **媒体保存为 WAV 音频片段**），并在监测页底部如实提示。
 - 本机（Windows 11）已实际验证：95 项 pytest（含真实 FFmpeg 编码模式 A/B、无 FFmpeg 的 WAV 降级、WAV 回放与导出契约）、Kivy 桌面端真实启动/10 秒校准/停止、WAV 音频回放闭环（波形/播放/暂停/拖动/重播/结束）、导出、历史趋势与设置页。
-- **真机（2209129SC / 6c00c97c）已验证**：`AudioRecord` 真实采集、启发式声学分类（speech/snore 概率输出）、事件写入、WAV 片段落盘与媒体回填、崩溃日志为空。**仍待补齐**：TFLite/whisper.cpp/Android FFmpeg 外部资产、Camera2/CameraX 体动与视频预览；MIUI 等 ROM 在系统播放器占用音频时会把后台录音静音，需保持 App 前台或配置后台白名单。
+- **真机（2209129SC / 6c00c97c）已验证**：`AudioRecord` 真实采集、启发式声学分类（speech/snore 概率输出）、事件写入、WAV 片段落盘与媒体回填、WAV 回放与 MediaStore 导出、Camera2 真实预览出画（640×480、`实时预览`/低光增强、帧差体动曲线）、崩溃日志为空。**仍待补齐**：TFLite/whisper.cpp/Android FFmpeg 外部资产（目前为启发式音频 + 帧差体动 + WAV 片段）；MIUI 等 ROM 在系统播放器占用音频时会把后台录音静音，需保持 App 前台或配置后台白名单。
 - Android 10+ 私有目录与 scoped storage 限制下，媒体导出通过 MediaStore 写入公共目录；个别 ROM 的 MediaStore 行为差异可能需要按日志调整（失败时会退回 App 私有 `exports/` 目录并返回路径）。
 - 国内厂商省电/自启动策略可能在熄屏后终止进程，无法 100% 保证整夜连续运行；请按设置页提示设置后台白名单并保持充电。
 - 不包含助眠音乐、闹钟、社交、广告、账号、云上传、睡眠分期或穿戴设备对接（按需求明确禁止）。
