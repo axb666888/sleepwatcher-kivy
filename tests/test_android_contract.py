@@ -58,6 +58,13 @@ def test_github_actions_workflow_contract():
     assert recipe.is_file()
     recipe_text = recipe.read_text(encoding="utf-8")
     assert "ac_cv_func_getgrgid=no" in recipe_text and "ac_cv_func_getgrgid_r=no" in recipe_text
+    # libthorvg recipe 必须兼容 buildozer 默认 NDK r25b 的 lib64/clang 布局
+    thorvg = ROOT / "ci" / "recipes" / "libthorvg" / "__init__.py"
+    assert thorvg.is_file()
+    thorvg_text = thorvg.read_text(encoding="utf-8")
+    assert "lib64/clang" in thorvg_text and "lib/clang" in thorvg_text
+    assert "glob(pattern)[0]" not in thorvg_text
+    assert (ROOT / "ci" / "recipes" / "libthorvg" / "meson.patch").is_file()
 
 
 def test_foreground_service_file_is_self_contained():

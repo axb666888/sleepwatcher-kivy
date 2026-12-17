@@ -192,6 +192,14 @@ jobs:
           set -o pipefail
           buildozer -v android debug 2>&1 | tee buildozer.log
 
+      - name: Diagnose NDK libomp layout
+        if: failure()
+        run: |
+          echo "NDK clang runtime libs:"
+          find "$HOME/.buildozer/android/platform" -name "libomp.so" -print 2>/dev/null | head -20
+          echo "Local recipes:"
+          find ci/recipes -maxdepth 2 -type f -print | sort
+
       - name: Report buildozer failure
         if: failure()
         run: |
@@ -202,6 +210,8 @@ jobs:
           keys = ("[ERROR]", "ERROR", "Error", "error:", "Exception", "Traceback", "failed", "Failed",
                   "fatal:", "No such file", "not found", "Could not", "denied", "Warning: Failed",
                   "# Run", "# Command", "# Error code")
+          strong = ("error:", "fatal", "undefined reference", "No such file",
+                    "IndexError", "Exception", "Traceback", "Command failed", "Error code")
           picked = []
           for line in lines:
               s = line.strip()
@@ -209,6 +219,9 @@ jobs:
                   continue
               # 过滤 sdkmanager --list 的包清单行（形如 ndk;xx | 版本 | 描述 | 路径）
               if s.count("|") >= 2:
+                  continue
+              # 编译过程的 DEBUG 行会淹没真正的错误，只保留带强错误信号的
+              if s.startswith(("[DEBUG]:", "[INFO]:")) and not any(k in s for k in strong):
                   continue
               if any(k in s for k in keys):
                   picked.append(s)
