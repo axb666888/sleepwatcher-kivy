@@ -92,6 +92,11 @@ jobs:
           print("::error title=Hang diagnostics::" + msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
           PY
 
+      - name: Diagnose FFmpeg pipeline
+        if: failure()
+        run: |
+          python tests/diag_continuous.py 2>&1 | tee diag_ffmpeg.log || true
+
       - name: Upload pytest log
         if: always()
         uses: actions/upload-artifact@v4
