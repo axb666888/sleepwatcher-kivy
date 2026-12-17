@@ -1,4 +1,5 @@
 """WAV 回放闭环、媒体类型判定与导出的回归测试（不依赖 Kivy / Android）。"""
+import json
 import math
 import struct
 import sys
@@ -200,6 +201,43 @@ def test_export_wav_uses_audio_mime_and_download_dir(monkeypatch, tmp_path):
     results = storage.export_media("2026-12-17", ["e1"])
     assert len(results) == 1 and results[0]["ok"] and results[0]["kind"] == "audio"
     assert calls == [("SleepWatcher_2026-12-17_clip_0001_snore.wav", "audio/wav", False)]
+
+
+def test_missing_media_path_is_repaired_from_clips(tmp_path):
+    """片段已落盘但事件关联丢失时，读取应自愈，保证报告页可回放。"""
+    clock = [datetime(2026, 12, 17, 23, 0, 0).timestamp()]
+    storage = StorageManager(tmp_path, clock=lambda: clock[0])
+    t0 = clock[0]
+    storage.start_session("event", started_at=t0, date_str="2026-12-17")
+    storage.upsert_event("2026-12-17", _evt("e1", "snore", t0 + 10, t0 + 12))
+    wav = make_wav(storage.clips_dir("2026-12-17") / "clip_0001_snore.wav", 0.3)
+    rel = "clips/clip_0001_snore.wav"
+    storage.attach_clip("2026-12-17", "e1", {
+        "path": rel, "kind": "clip", "event_id": "e1",
+        "start_ts": t0 + 9, "end_ts": t0 + 12, "size_bytes": wav.stat().st_size,
+    })
+    # 模拟异步编码与会话结束的竞态：元数据里片段关联被写空
+    path = storage.events_path("2026-12-17")
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["events"][0]["media_path"] = None
+    raw["events"][0]["clip_start_ts"] = None
+    raw["events"][0]["clip_end_ts"] = None
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+    day = storage.load_day("2026-12-17")
+    assert day["events"][0]["media_path"] == rel
+    assert day["events"][0]["clip_start_ts"] == pytest.approx(t0 + 9)
+    storage.finish_session("2026-12-17", ended_at=t0 + 60)
+    plan = storage.build_playback_plan(storage.load_day("2026-12-17"), "e1")
+    assert plan["available"] and plan["media_kind"] == "audio"
+    # 修复结果会在下一次写入时一并持久化
+    assert storage.load_day("2026-12-17")["events"][0]["media_path"] == rel
+    # 文件被删除时不能凭空补出关联
+    wav.unlink()
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["events"][0]["media_path"] = None
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    assert storage.load_day("2026-12-17")["events"][0]["media_path"] is None
 
 
 def test_wav_playback_ui_contract():

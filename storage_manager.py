@@ -428,6 +428,27 @@ class StorageManager:
         except (TypeError, ValueError):
             stored_next = 1
         base["next_clip_index"] = max(1, stored_next, derived_next)
+        # 自愈：异步片段编码与会话结束之间可能出现「WAV 已落盘、clips 已登记，
+        # 但事件 media_path 仍是 null」的竞态；以 clips[].event_id 为准补回关联，
+        # 保证报告页能回放、导出能找到文件，且不额外触发写盘。
+        clips_by_event = {c["event_id"]: c for c in clips if c.get("event_id")}
+        for ev in base["events"]:
+            if ev.get("media_path"):
+                continue
+            clip = clips_by_event.get(ev["id"])
+            if clip is None or not clip.get("path"):
+                continue
+            try:
+                media = self._day_dir(date_str) / clip["path"]
+                if not media.is_file() or media.stat().st_size == 0:
+                    continue
+            except (OSError, ValueError):
+                continue
+            ev["media_path"] = clip["path"]
+            if clip.get("start_ts") is not None:
+                ev["clip_start_ts"] = float(clip["start_ts"])
+            if clip.get("end_ts") is not None:
+                ev["clip_end_ts"] = float(clip["end_ts"])
         return base
 
     def load_day(self, date_str: str) -> Optional[dict]:
