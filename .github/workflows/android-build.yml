@@ -50,6 +50,18 @@ jobs:
             python -u -X faulthandler -m pytest -vv -q \
             --timeout=30 --timeout-method=thread 2>&1 | tee pytest.log
 
+      - name: Report pytest failures
+        if: failure()
+        run: |
+          python - <<'PY' || true
+          from pathlib import Path
+          lines = Path("pytest.log").read_text(encoding="utf-8", errors="replace").splitlines() if Path("pytest.log").is_file() else []
+          keys = ("FAILED", "ERROR", "Timeout", "AssertionError", "Stack of", "Thread 0x")
+          picked = [l.strip() for l in lines if any(k in l for k in keys)]
+          summary = " | ".join(picked[-8:])[:900] or "pytest.log 为空"
+          print("::error title=Pytest failure summary::" + summary.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
+          PY
+
       - name: Upload pytest log
         if: always()
         uses: actions/upload-artifact@v4

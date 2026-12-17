@@ -243,6 +243,7 @@ def build_continuous_encode_command(ffmpeg_bin: str, audio_port: int, output_pat
     # 视频是突发写入的 MJPEG：用 wallclock 记录真实采集间隔，FFmpeg 会把首帧归一到 0。
     audio_args = [
         "-f", "s16le", "-ar", str(SAMPLE_RATE), "-ac", "1",
+        "-thread_queue_size", "1024",
         "-i", f"tcp://127.0.0.1:{int(audio_port)}",
     ]
     return base + _video_encode_args(
@@ -620,6 +621,7 @@ class ContinuousRecorder:
 
         self._proc: Optional[subprocess.Popen] = None
         self._stdin = None
+        self._video_write_lock = threading.Lock()
         self._log_handle = None
         self._audio_server: Optional[socket.socket] = None
         self._audio_conn: Optional[socket.socket] = None
@@ -769,8 +771,9 @@ class ContinuousRecorder:
         try:
             conn, _addr = server.accept()
             conn.settimeout(10.0)
-            with self._lock:
-                self._audio_conn = conn
+            # 不能在持有 self._lock 的情况下等待主线程写字幕/视频管道：
+            # FFmpeg 打开第二路输入时需要立即读到音频数据，这里阻塞会导致双向等待。
+            self._audio_conn = conn
             while True:
                 item = audio_queue.get()
                 if item is None:
@@ -853,13 +856,19 @@ class ContinuousRecorder:
         with self._lock:
             if not self._started or not self._video_enabled or self._failed or self._stdin is None:
                 return
+            stdin = self._stdin
+        # 写管道可能因为 FFmpeg 尚未读完输入而阻塞（背压），必须放在 self._lock 之外：
+        # 持锁写管道会让音频转发线程拿不到锁、FFmpeg 拿不到音频数据，在 Linux 下形成死锁。
+        with self._video_write_lock:
             try:
-                self._stdin.write(jpeg)
-                self._stdin.flush()
+                stdin.write(jpeg)
+                stdin.flush()
             except (BrokenPipeError, OSError, ValueError) as exc:
-                self._failed = True
-                self._report_error(f"FFmpeg 视频通道异常: {exc}", once=True)
+                with self._lock:
+                    self._failed = True
+                    self._report_error(f"FFmpeg 视频通道异常: {exc}", once=True)
                 return
+        with self._lock:
             self._frame_count += 1
             if self._first_media_ts is None:
                 self._first_media_ts = float(ts_start)
