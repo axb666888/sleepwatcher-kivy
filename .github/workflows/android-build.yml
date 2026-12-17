@@ -204,38 +204,35 @@ jobs:
         if: failure()
         run: |
           python - <<'PY' || true
+          import re
           from pathlib import Path
           p = Path("buildozer.log")
           lines = p.read_text(encoding="utf-8", errors="replace").splitlines() if p.is_file() else []
-          keys = ("[ERROR]", "ERROR", "Error", "error:", "Exception", "Traceback", "failed", "Failed",
-                  "fatal:", "No such file", "not found", "Could not", "denied", "Warning: Failed",
-                  "# Run", "# Command", "# Error code")
-          strong = ("error:", "fatal", "undefined reference", "No such file",
-                    "IndexError", "Exception", "Traceback", "Command failed", "Error code",
-                    "file not found")
-          critical, picked = [], []
+          ansi = re.compile(r"\x1b\[[0-9;]*m")
+          markers = ("error:", "fatal", "file not found", "undefined reference",
+                     "indexerror", "exception", "traceback", "command failed", "error code")
+          errs = []
           for line in lines:
-              s = line.strip()
+              s = ansi.sub("", line).strip()
+              if s.startswith(("[DEBUG]:", "[INFO]:", "[WARNING]:")):
+                  s = s.split(":", 1)[1].strip()
               if not s or s.startswith(("CIR_", "GITHUB_", "RUNNER_", "ACTIONS_", "INPUT_", "PKG_", "LD_LIBRARY")):
                   continue
-              # 过滤 sdkmanager --list 的包清单行（形如 ndk;xx | 版本 | 描述 | 路径）
-              if s.count("|") >= 2:
+              if s.count("|") >= 2 or "# Run '" in s:  # sdkmanager 清单 / 冗长命令回显
                   continue
-              # 编译过程的 DEBUG 行会淹没真正的错误，只保留带强错误信号的
-              if s.startswith(("[DEBUG]:", "[INFO]:")) and not any(k in s for k in strong):
-                  continue
-              # 命令行回显很长，截断避免把关键错误挤出摘要
-              if s.startswith("# Run '"):
-                  s = s[:120] + " ..."
-              if any(k in s for k in keys):
-                  if any(k in s.lower() for k in ("error:", "fatal", "file not found",
-                                                  "undefined reference", "indexerror",
-                                                  "exception", "traceback")):
-                      critical.append(s)
-                  else:
-                      picked.append(s)
-          summary = " | ".join(critical[-8:] + picked[-6:])[:1800] or "buildozer.log 未找到匹配错误行"
-          print("::error title=Buildozer failure summary::" + summary.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
+              s = s[:400]
+              if any(k in s.lower() for k in markers):
+                  errs.append(s)
+          seen, uniq = set(), []
+          for s in errs:
+              if s not in seen:
+                  seen.add(s)
+                  uniq.append(s)
+          tail = uniq[-25:]
+          Path("buildozer-errors.txt").write_text("\n".join(tail) + "\n", encoding="utf-8")
+          print("Collected %d distinct error lines" % len(uniq))
+          for s in tail[-20:]:
+              print("::error title=Buildozer error::" + s.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
           PY
 
       - name: Collect APK
@@ -258,7 +255,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: buildozer-log
-          path: buildozer.log
+          path: |
+            buildozer.log
+            buildozer-errors.txt
           if-no-files-found: ignore
           retention-days: 7
 
