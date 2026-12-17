@@ -111,7 +111,7 @@ python -m pytest -q
 2. 把本目录推送到 `main` 分支：
    ```bash
    cd sleepwatcher
-   git remote add origin https://github.com/<你的账号>/sleepwatcher.git   # 或 git@github.com:<你的账号>/sleepwatcher.git
+   git remote add origin https://github.com/<你的账号>/sleepwatcher-kivy.git   # 或 git@github.com:<你的账号>/sleepwatcher-kivy.git
    git push -u origin main
    ```
 3. 触发方式：
