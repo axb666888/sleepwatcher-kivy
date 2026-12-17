@@ -165,6 +165,26 @@ jobs:
           set -o pipefail
           buildozer -v android debug 2>&1 | tee buildozer.log
 
+      - name: Report buildozer failure
+        if: failure()
+        run: |
+          python - <<'PY' || true
+          from pathlib import Path
+          p = Path("buildozer.log")
+          lines = p.read_text(encoding="utf-8", errors="replace").splitlines() if p.is_file() else []
+          keys = ("[ERROR]", "ERROR", "Error", "error:", "Exception", "Traceback", "failed", "Failed",
+                  "fatal:", "No such file", "not found", "Could not", "denied", "sdkmanager", "NDK")
+          picked = []
+          for line in lines:
+              s = line.strip()
+              if not s or s.startswith(("CIR_", "GITHUB_", "RUNNER_", "ACTIONS_", "INPUT_", "PKG_", "LD_LIBRARY")):
+                  continue
+              if any(k in s for k in keys):
+                  picked.append(s)
+          summary = " | ".join(picked[-14:])[:1600] or "buildozer.log 未找到匹配错误行"
+          print("::error title=Buildozer failure summary::" + summary.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
+          PY
+
       - name: Collect APK
         run: |
           mkdir -p dist
