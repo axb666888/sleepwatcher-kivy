@@ -91,7 +91,10 @@ class FrameDiffEstimator:
         if self._prev is None or self._prev.shape != gray.shape:
             self._prev = gray
             return 0.0, None
-        mean_diff = float(np.mean(np.abs(gray - self._prev)))
+        diff = gray - self._prev
+        # 自动曝光/低光 gamma 增强会让整帧一起变亮或变暗，减去全局均值后只保留
+        # 结构性变化，避免「画面整体亮度跳一下」被误判成翻身/体动。
+        mean_diff = float(np.mean(np.abs(diff - float(np.mean(diff)))))
         self._prev = gray
         if self._baseline is None:
             self._baseline = mean_diff

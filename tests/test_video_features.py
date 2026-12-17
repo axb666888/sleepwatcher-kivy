@@ -68,6 +68,26 @@ def test_new_config_keys_and_ui_contract():
     assert "warmup_camera_bridge" in main_text
 
 
+def test_frame_diff_ignores_global_brightness_jump():
+    """自动曝光/低光增强的整帧亮度跳变不应被判成体动。"""
+    from pipeline_motion import FrameDiffEstimator
+
+    est = FrameDiffEstimator(16, 12)
+    base = np.full((48, 64, 3), 60, np.uint8)
+    scores = [est.measure(f, float(i))[0]
+              for i, f in enumerate((base, base + 10, base + 30, base + 5))]
+    assert max(scores) < 5.0
+    moved = base.copy()
+    moved[10:30, 10:30] = 220
+    assert est.measure(moved, 4.0)[0] > 8.0
+
+
+def test_camera_rotation_ignores_kivy_display_rotation():
+    java = (ROOT / "ci/recipes/camerabridge/java/org/sleepwatcher/CameraBridge.java").read_text(encoding="utf-8")
+    assert "computeRotation" in java and "(sensorDeg + 360) % 360" in java
+    assert "getDefaultDisplay()" not in java  # Kivy/SDL 会虚报 landscape
+
+
 def test_core_permissions_follow_enabled_sources():
     import foreground_service as fg
 

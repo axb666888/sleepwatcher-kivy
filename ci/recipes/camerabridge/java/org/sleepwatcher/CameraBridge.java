@@ -167,25 +167,19 @@ public final class CameraBridge {
 
     /**
      * Degrees the raw sensor frame must be rotated clockwise to appear upright.
+     *
      * Back-facing sensors are commonly mounted at 90 degrees, so a portrait
      * screen needs a 90-degree clockwise rotation of the delivered frames.
+     * Do NOT subtract Display.getRotation() here: Kivy/SDL declares its
+     * PythonActivity as landscape, so getRotation() reports ROTATION_90 even
+     * though the UI is rendered portrait. That cancelled out the sensor angle
+     * and produced a sideways preview. The app is fixed portrait, so the sensor
+     * orientation alone is the correct compensation.
      */
     private static int computeRotation(Context ctx, CameraCharacteristics cc) {
         Integer sensor = cc.get(CameraCharacteristics.SENSOR_ORIENTATION);
         int sensorDeg = sensor == null ? 90 : sensor.intValue();
-        int deviceDeg = 0;
-        try {
-            android.view.WindowManager wm =
-                    (android.view.WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
-            if (wm != null) {
-                int r = wm.getDefaultDisplay().getRotation();
-                if (r == Surface.ROTATION_90) deviceDeg = 90;
-                else if (r == Surface.ROTATION_180) deviceDeg = 180;
-                else if (r == Surface.ROTATION_270) deviceDeg = 270;
-            }
-        } catch (Exception ignored) {
-        }
-        return (sensorDeg - deviceDeg + 360) % 360;
+        return (sensorDeg + 360) % 360;
     }
 
     /** 0 / 90 / 180 / 270 - clockwise rotation needed for an upright preview. */
