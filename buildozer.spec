@@ -57,7 +57,7 @@ android.logcat_filters = *:S python:D
 
 # 固定 python-for-android 提交，保证本地与 GitHub Actions 构建可复现
 # （包含 services 的 foregroundServiceType 支持，以及 opencv 4.12 / ffmpeg 8.0.1 / ffpyplayer 4.5.1 recipe）
-p4a.branch = master
+p4a.branch = develop
 p4a.commit = 9205f9f4ba8596f55dd2842750b42f3b5729ca2f
 
 [buildozer]
