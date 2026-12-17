@@ -165,7 +165,7 @@ adb install -r bin/sleepwatcherapp-1.0.0-arm64-v8a-debug.apk
 - `android.gradle_dependencies = org.tensorflow:tensorflow-lite:2.16.1` → 提供 Java TFLite `Interpreter`。
 - `android.add_libs_arm64_v8a = assets/ffmpeg-android/arm64-v8a/*.so` → 将 `libffmpeg.so`、`libwhisper.so` 放进 nativeLibraryDir。
 - 权限：`RECORD_AUDIO, CAMERA, FOREGROUND_SERVICE, FOREGROUND_SERVICE_MICROPHONE, FOREGROUND_SERVICE_CAMERA, POST_NOTIFICATIONS, WAKE_LOCK, REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, READ_MEDIA_AUDIO/VIDEO/IMAGES, READ/WRITE_EXTERNAL_STORAGE`。
-- 音频采集不使用 `audiostream`：p4a develop 不会把 `org.audiostream.AudioIn` 编进 dex，`libaudiostream.so` 的 JNI `RegisterNatives` 会触发 ART `SIGABRT`；改由 `pyjnius` 直调 `android.media.AudioRecord`，并借助 `ci/recipes/audiobridge` 编入的 `org.sleepwatcher.AudioBridge` 在 Java 侧分配 `short[]`、回传 `byte[]`（pyjnius 1.7.0 无法把 Python 序列转成 `short[]` 参数）。缺少 `ffpyplayer` 时事件/存储可用但播放页会显示播放器不可用。
+- 音频采集不使用 `audiostream`：p4a develop 不会把 `org.audiostream.AudioIn` 编进 dex，`libaudiostream.so` 的 JNI `RegisterNatives` 会触发 ART `SIGABRT`；改由 `pyjnius` 直调 `android.media.AudioRecord`，并借助 `ci/recipes/audiobridge` 编入的 `org.sleepwatcher.AudioBridge` 在 Java 侧分配 `short[]`、回传 `byte[]`（pyjnius 1.7.0 无法把 Python 序列转成 `short[]` 参数）。`AudioBridge` 必须在 App 主线程经 `warmup_audio_bridge()` 预热：pyjnius 的 `autoclass` 用 JNI `FindClass`，其 ClassLoader 取自 Java 调用栈，纯 native 采集线程会回退到 system classloader 而报 `ClassNotFoundException`；预热结果注册进 `MetaJavaClass.jclass_register` 后子线程可直接命中。缺少 `ffpyplayer` 时事件/存储可用但播放页会显示播放器不可用。
 - 如果不需要 Android 播放（仅识别+录制），可从 `requirements` 移除 `ffpyplayer`；不影响录制链路。
 
 ### 构建常见问题

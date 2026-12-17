@@ -137,6 +137,13 @@ def test_android_audio_source_uses_audiorecord():
     assert "from audiostream import" not in text
     assert "JNI" in text and "SIGABRT" in text
     assert pa.AndroidAudioStreamSource().name == "audiorecord"
+    # FindClass 依赖 Java 调用栈：纯 native 采集线程拿不到 app classloader，
+    # 必须在主线程预热 autoclass 让其命中 MetaJavaClass 全局缓存。
+    assert "def warmup_audio_bridge" in text and "jclass_register" in text
+    assert "warmup_audio_bridge()" in text
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert "warmup_audio_bridge" in main_text
+    assert pa.warmup_audio_bridge() is False  # PC 上安全降级
 
 
 def test_audiobridge_recipe_bundles_java_helper():

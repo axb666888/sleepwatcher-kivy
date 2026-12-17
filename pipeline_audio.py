@@ -76,6 +76,38 @@ def _is_android() -> bool:
     return bool(os.environ.get("ANDROID_ARGUMENT") or os.environ.get("ANDROID_PRIVATE"))
 
 
+# pyjnius 的 autoclass 内部是 JNI FindClass，其 ClassLoader 取自当前 Java 调用栈。
+# threading.Thread 创建的纯 native 线程没有 Java 栈帧，会回退到 system classloader
+# （DexPathList[[directory "."]]），看不到 APK dex 里的自定义类 —— 表现为
+# ClassNotFoundException 且音频采集线程静默退出。autoclass 结果会注册到
+# MetaJavaClass.jclass_register 全局缓存，主线程预热后子线程 autoclass 直接命中。
+_AUDIO_BRIDGE_CLASS = None
+_BRIDGE_WARMUP_ERROR = None
+
+
+def warmup_audio_bridge() -> bool:
+    """在主 Python 线程（有 Java 栈帧）预加载 org.sleepwatcher.AudioBridge。
+
+    必须在 App 主线程调用一次；重复调用幂等。返回是否可用。
+    """
+    global _AUDIO_BRIDGE_CLASS, _BRIDGE_WARMUP_ERROR
+    if _AUDIO_BRIDGE_CLASS is not None:
+        return True
+    if not _is_android():
+        return False
+    try:
+        from jnius import autoclass  # type: ignore
+
+        _AUDIO_BRIDGE_CLASS = autoclass("org.sleepwatcher.AudioBridge")
+        _BRIDGE_WARMUP_ERROR = None
+        _log("AudioBridge 预热成功")
+        return True
+    except Exception as exc:
+        _BRIDGE_WARMUP_ERROR = str(exc)
+        _log(f"AudioBridge 预热失败: {exc}")
+        return False
+
+
 # =========================================================================== TFLite
 class TFLiteRunner:
     """单输入/单输出 TFLite 运行器。
@@ -747,6 +779,8 @@ class AndroidAudioStreamSource(BaseAudioSource):
         except Exception as exc:
             raise AudioSourceError(f"Android 麦克风启动失败: {exc}") from exc
         self._rec = rec
+        # 若 start() 恰好在主 Python 线程，此处即可完成类解析；否则由 App.on_start 预热。
+        warmup_audio_bridge()
         self._running.set()
         self._thread = threading.Thread(target=self._read_loop, name="audiorecord-read", daemon=True)
         self._thread.start()
@@ -761,12 +795,15 @@ class AndroidAudioStreamSource(BaseAudioSource):
         byte[] 转成原生 ByteArray，其 tostring() 即小端 PCM16。
         """
         size = int(self.buffersize)
+        # 幂等；主线程预热后 autoclass 会命中 MetaJavaClass 全局缓存，
+        # 不再走依赖 Java 调用栈的 FindClass。
+        warmup_audio_bridge()
         try:
             from jnius import autoclass  # type: ignore
 
             bridge = autoclass("org.sleepwatcher.AudioBridge")
         except Exception as exc:
-            self._error = f"AudioBridge 加载失败: {exc}"
+            self._error = f"AudioBridge 加载失败: {exc}; 预热诊断: {_BRIDGE_WARMUP_ERROR}"
             _log(self._error)
             self._running.clear()
             return
