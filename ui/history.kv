@@ -1,0 +1,141 @@
+# ============================================================================
+# 页面 3：历史记录
+# ============================================================================
+
+<HistoryScreen>:
+    BoxLayout:
+        orientation: 'vertical'
+        padding: [dp(12), dp(8), dp(12), dp(10)]
+        spacing: dp(8)
+
+        BoxLayout:
+            size_hint_y: None
+            height: dp(36)
+            spacing: dp(8)
+            GhostButton:
+                text: '‹ 监测'
+                font_size: '12.5sp'
+                size_hint: None, None
+                size: dp(66), dp(32)
+                on_release: app.go_monitor()
+            Label:
+                text: '历史记录'
+                font_size: '19sp'
+                bold: True
+                color: app.palette['text']
+                size_hint_x: None
+                width: self.texture_size[0] + dp(2)
+                text_size: None, self.height
+                valign: 'middle'
+            Widget:
+            Label:
+                text: '点击日期卡片查看报告'
+                font_size: '10.5sp'
+                color: app.palette['dim']
+                size_hint_x: None
+                width: self.texture_size[0] + dp(2)
+                halign: 'right'
+                text_size: None, self.height
+                valign: 'middle'
+
+        ScrollView:
+            size_hint_y: 1
+            scroll_type: ['content']
+            do_scroll_x: False
+            BoxLayout:
+                orientation: 'vertical'
+                size_hint_y: None
+                height: self.minimum_height
+                spacing: dp(8)
+                padding: [0, 0, 0, dp(4)]
+
+                BoxLayout:
+                    id: history_list
+                    orientation: 'vertical'
+                    size_hint_y: None
+                    height: self.minimum_height
+                    spacing: dp(7)
+
+                Card:
+                    orientation: 'vertical'
+                    size_hint_y: None
+                    height: dp(206)
+                    padding: [dp(12), dp(9), dp(12), dp(9)]
+                    spacing: dp(4)
+
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(20)
+                        Label:
+                            text: '近 7 天趋势'
+                            font_size: '14sp'
+                            bold: True
+                            color: app.palette['text']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(2)
+                            text_size: None, self.height
+                            valign: 'middle'
+                        Widget:
+                        Label:
+                            text: app.week_max_text
+                            font_size: '10sp'
+                            color: app.palette['dim']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(2)
+                            halign: 'right'
+                            text_size: None, self.height
+                            valign: 'middle'
+
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(16)
+                        spacing: dp(10)
+                        Label:
+                            text: '● 打鼾频次'
+                            font_size: '10sp'
+                            color: app.palette['red']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(2)
+                            text_size: None, self.height
+                            valign: 'middle'
+                        Label:
+                            text: '● 翻身频次'
+                            font_size: '10sp'
+                            color: app.palette['green']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(2)
+                            text_size: None, self.height
+                            valign: 'middle'
+                        Widget:
+                        Label:
+                            text: '按事件次数统计'
+                            font_size: '9.5sp'
+                            color: app.palette['dim']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(2)
+                            halign: 'right'
+                            text_size: None, self.height
+                            valign: 'middle'
+
+                    WeeklyTrendView:
+                        id: week_chart
+                        size_hint_y: None
+                        height: dp(104)
+
+                    BoxLayout:
+                        id: week_labels
+                        orientation: 'horizontal'
+                        size_hint_y: None
+                        height: dp(30)
+                        padding: [dp(6), 0, dp(6), 0]
+                        spacing: 0
+
+        Label:
+            text: '趋势按自然日统计最近 7 天（含今天），没有记录的日期计为 0。'
+            font_size: '10sp'
+            color: app.palette['dim']
+            halign: 'center'
+            valign: 'middle'
+            text_size: self.width, self.height
+            size_hint_y: None
+            height: dp(18)

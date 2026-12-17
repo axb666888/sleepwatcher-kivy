@@ -1,0 +1,133 @@
+"""Android 打包契约与前台服务 PC 降级测试（无需 Android 设备）。"""
+import configparser
+from pathlib import Path
+
+import foreground_service as fg
+import pipeline_audio as pa
+import recorder as rec_mod
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_buildozer_spec_contract():
+    cfg = configparser.RawConfigParser()
+    assert cfg.read(ROOT / "buildozer.spec", encoding="utf-8")
+    app = cfg["app"]
+    assert app["package.name"] == "sleepwatcher"
+    assert app["package.domain"] == "org"
+    assert app["android.archs"].strip() == "arm64-v8a"
+    assert int(app["android.api"]) >= 34
+    assert int(app["android.minapi"]) >= 24
+    assert app["requirements"].find("kivy") >= 0 and "audiostream" in app["requirements"]
+    assert "ffpyplayer" in app["requirements"] and "opencv" in app["requirements"]
+    assert "tensorflow-lite" in app["android.gradle_dependencies"]
+    perms = {p.strip() for p in app["android.permissions"].split(",")}
+    for needed in ("RECORD_AUDIO", "CAMERA", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MICROPHONE",
+                   "FOREGROUND_SERVICE_CAMERA", "POST_NOTIFICATIONS", "WAKE_LOCK",
+                   "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", "READ_MEDIA_VIDEO"):
+        assert needed in perms, needed
+    services = app["services"].strip()
+    assert services.startswith("monitor:foreground_service.py:foreground")
+    assert "foregroundServiceType=microphone|camera" in services
+    assert "android.add_libs_arm64_v8a" in app and "assets/ffmpeg-android/arm64-v8a" in app["android.add_libs_arm64_v8a"]
+    # 关键源码/资产文件存在
+    for rel in ("main.py", "foreground_service.py", "config.yaml", "requirements.txt",
+                "assets/icon.png", "ui/monitor.kv", "ui/report.kv", "ui/history.kv", "ui/settings.kv",
+                "assets/README.md"):
+        assert (ROOT / rel).is_file(), rel
+
+
+def test_github_actions_workflow_contract():
+    wf = ROOT / ".github" / "workflows" / "android-build.yml"
+    assert wf.is_file()
+    text = wf.read_text(encoding="utf-8")
+    assert "buildozer -v android debug" in text
+    assert "actions/upload-artifact@v4" in text
+    assert "bin/*.apk" in text
+    assert "dist/*.apk" in text
+    # p4a 需要 python3 与 hostpython3 版本一致；PyYAML 无 Android wheel，不应作为依赖
+    cfg = configparser.RawConfigParser()
+    cfg.read(ROOT / "buildozer.spec", encoding="utf-8")
+    app = cfg["app"]
+    reqs = [r.strip() for r in app["requirements"].split(",")]
+    assert "python3==3.11.9" in reqs and "hostpython3==3.11.9" in reqs
+    assert "pyyaml" not in reqs
+    assert len(app["p4a.commit"].strip()) == 40
+
+
+def test_foreground_service_file_is_self_contained():
+    text = (ROOT / "foreground_service.py").read_text(encoding="utf-8")
+    assert "org.kivy.android.PythonService" in text
+    assert "startForeground" in text
+    assert "FOREGROUND_SERVICE_TYPE_MICROPHONE" in text
+    assert "setAutoRestartService" in text
+    # 服务文件顶层不导入 Kivy / main，避免服务进程拉起整个 UI
+    for bad in ("from kivy", "import kivy", "import main", "from main"):
+        assert bad not in text
+    assert fg.SERVICE_CLASS == "org.sleepwatcher.app.ServiceMonitor"
+
+
+def test_pc_fallbacks_for_android_helpers(monkeypatch):
+    for key in ("ANDROID_ARGUMENT", "ANDROID_PRIVATE"):
+        monkeypatch.delenv(key, raising=False)
+    results = []
+    fg.request_runtime_permissions(lambda ok, denied: results.append((ok, denied)))
+    assert results == [(True, [])]
+    assert fg.start_foreground_service() is False
+    fg.stop_foreground_service()
+    assert fg.update_monitor_notification("测试") is None
+    assert fg.acquire_wakelock() is False
+    fg.release_wakelock()
+    assert fg.is_ignoring_battery_optimizations() is None
+    assert fg.request_ignore_battery_optimizations() is False
+    assert fg.open_app_settings() is False
+
+
+def test_android_binary_lookup_prefers_native_lib_dir(tmp_path, monkeypatch):
+    native = tmp_path / "native"
+    native.mkdir()
+    assets = tmp_path / "assets"
+    (assets / "ffmpeg-android" / "arm64-v8a").mkdir(parents=True)
+    (assets / "whisper").mkdir(parents=True)
+    # Android 原生库目录里的可执行文件
+    ff = native / "libffmpeg.so"
+    ff.write_bytes(b"\x7fELF" + b"0" * 64)
+    wh = native / "libwhisper.so"
+    wh.write_bytes(b"\x7fELF" + b"0" * 64)
+    monkeypatch.setenv("SLEEPWATCHER_FFMPEG", "")
+    monkeypatch.delenv("SLEEPWATCHER_FFMPEG", raising=False)
+    monkeypatch.delenv("SLEEPWATCHER_WHISPER", raising=False)
+    monkeypatch.delenv("SLEEPWATCHER_WHISPER_MODEL", raising=False)
+    monkeypatch.setattr(rec_mod, "_is_android", lambda: True)
+    monkeypatch.setattr(rec_mod, "_android_native_dir", lambda: native)
+    monkeypatch.setattr(pa, "_android_native_dir", lambda: native)
+    assert rec_mod.locate_ffmpeg_binary(assets, tmp_path) == ff
+    assert pa.locate_whisper_binary(assets, tmp_path) == wh
+    # 模型文件（>1KB）被识别
+    model = assets / "whisper" / "ggml-tiny-q5_1.bin"
+    model.write_bytes(b"m" * 4096)
+    assert pa.locate_whisper_model(assets) == model
+    transcriber = pa.WhisperCppTranscriber(assets, tmp_path)
+    assert transcriber.binary == wh and transcriber.model == model and transcriber.available
+
+
+def test_android_assets_dir_fallback_lookup(tmp_path, monkeypatch):
+    assets = tmp_path / "assets"
+    for rel in ("ffmpeg-android/arm64-v8a", "whisper"):
+        (assets / rel).mkdir(parents=True)
+    fallback_ff = assets / "ffmpeg-android" / "arm64-v8a" / "libffmpeg.so"
+    fallback_ff.write_bytes(b"\x7fELF" + b"0" * 64)
+    fallback_wh = assets / "whisper" / "whisper-cli"
+    fallback_wh.write_bytes(b"\x7fELF" + b"0" * 64)
+    monkeypatch.delenv("SLEEPWATCHER_FFMPEG", raising=False)
+    monkeypatch.delenv("SLEEPWATCHER_WHISPER", raising=False)
+    monkeypatch.setattr(rec_mod, "_is_android", lambda: True)
+    monkeypatch.setattr(rec_mod, "_android_native_dir", lambda: None)
+    monkeypatch.setattr(pa, "_android_native_dir", lambda: None)
+    # assets 里的二进制在移动平台没有执行位时会先暂存到 root/bin 并 chmod
+    found_ff = rec_mod.locate_ffmpeg_binary(assets, tmp_path)
+    assert found_ff is not None and found_ff.name == "libffmpeg.so" and found_ff.is_file()
+    found_wh = pa.locate_whisper_binary(assets, tmp_path)
+    assert found_wh is not None and found_wh.is_file()
+    if found_wh != fallback_wh:
+        assert found_wh.parent == tmp_path / "bin"

@@ -1,0 +1,468 @@
+# ============================================================================
+# 页面 4：设置
+# ============================================================================
+
+<SettingsScreen>:
+    BoxLayout:
+        orientation: 'vertical'
+        padding: [dp(12), dp(8), dp(12), dp(10)]
+        spacing: dp(8)
+
+        BoxLayout:
+            size_hint_y: None
+            height: dp(36)
+            spacing: dp(8)
+            GhostButton:
+                text: '‹ 监测'
+                font_size: '12.5sp'
+                size_hint: None, None
+                size: dp(66), dp(32)
+                on_release: app.go_monitor()
+            Label:
+                text: '设置'
+                font_size: '19sp'
+                bold: True
+                color: app.palette['text']
+                size_hint_x: None
+                width: self.texture_size[0] + dp(2)
+                text_size: None, self.height
+                valign: 'middle'
+            Widget:
+            Label:
+                text: '修改后自动保存'
+                font_size: '10.5sp'
+                color: app.palette['dim']
+                size_hint_x: None
+                width: self.texture_size[0] + dp(2)
+                halign: 'right'
+                text_size: None, self.height
+                valign: 'middle'
+
+        ScrollView:
+            id: settings_scroll
+            size_hint_y: 1
+            scroll_type: ['content']
+            do_scroll_x: False
+            BoxLayout:
+                orientation: 'vertical'
+                size_hint_y: None
+                height: self.minimum_height
+                spacing: dp(10)
+                padding: [0, 0, 0, dp(4)]
+
+                # ---- 录制 ----
+                Card:
+                    orientation: 'vertical'
+                    size_hint_y: None
+                    height: dp(232)
+                    padding: [dp(12), dp(9), dp(12), dp(9)]
+                    spacing: dp(4)
+
+                    Label:
+                        text: '录制'
+                        font_size: '14sp'
+                        bold: True
+                        color: app.palette['text']
+                        halign: 'left'
+                        valign: 'middle'
+                        text_size: self.width, self.height
+                        size_hint_y: None
+                        height: dp(20)
+
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(30)
+                        spacing: dp(6)
+                        Label:
+                            text: '默认录制模式'
+                            font_size: '12.5sp'
+                            color: app.palette['muted']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(2)
+                            text_size: None, self.height
+                            valign: 'middle'
+                        Widget:
+                            size_hint_x: 1
+                        Label:
+                            text: '下次开始监测生效'
+                            font_size: '10sp'
+                            color: app.palette['dim']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(2)
+                            halign: 'right'
+                            text_size: None, self.height
+                            valign: 'middle'
+
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(32)
+                        spacing: dp(7)
+                        Chip:
+                            id: record_event
+                            group: 'record_mode'
+                            text: '事件触发（省空间）'
+                            size_hint_x: 1.35
+                            on_state: app.on_record_mode_chip(self.state, 'event')
+                        Chip:
+                            id: record_continuous
+                            group: 'record_mode'
+                            text: '整夜连续录制'
+                            size_hint_x: 1.0
+                            on_state: app.on_record_mode_chip(self.state, 'continuous')
+
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(20)
+                        spacing: dp(6)
+                        Label:
+                            text: '预缓冲时长（触发前保留秒数）'
+                            font_size: '11.5sp'
+                            color: app.palette['muted']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(2)
+                            text_size: None, self.height
+                            valign: 'middle'
+                        Widget:
+                            size_hint_x: 1
+                        Label:
+                            text: app.pref_buffer_text
+                            font_size: '11.5sp'
+                            bold: True
+                            color: app.palette['accent']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(2)
+                            halign: 'right'
+                            text_size: None, self.height
+                            valign: 'middle'
+
+                    Slider:
+                        id: buffer_slider
+                        size_hint_y: None
+                        height: dp(30)
+                        min: 1
+                        max: 5
+                        step: 1
+                        value: app.pref_buffer
+                        cursor_size: (dp(18), dp(18))
+                        value_track: True
+                        value_track_color: app.palette['accent']
+                        on_value: app.on_buffer_slider(self.value)
+
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(20)
+                        spacing: dp(6)
+                        Label:
+                            text: '事件最小间隔（防频繁触发）'
+                            font_size: '11.5sp'
+                            color: app.palette['muted']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(2)
+                            text_size: None, self.height
+                            valign: 'middle'
+                        Widget:
+                            size_hint_x: 1
+                        Label:
+                            text: app.pref_gap_text
+                            font_size: '11.5sp'
+                            bold: True
+                            color: app.palette['accent']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(2)
+                            halign: 'right'
+                            text_size: None, self.height
+                            valign: 'middle'
+
+                    Slider:
+                        id: gap_slider
+                        size_hint_y: None
+                        height: dp(30)
+                        min: 0.5
+                        max: 10
+                        step: 0.5
+                        value: app.pref_gap
+                        cursor_size: (dp(18), dp(18))
+                        value_track: True
+                        value_track_color: app.palette['accent']
+                        on_value: app.on_gap_slider(self.value)
+
+                # ---- 识别与存储 ----
+                Card:
+                    orientation: 'vertical'
+                    size_hint_y: None
+                    height: dp(220)
+                    padding: [dp(12), dp(9), dp(12), dp(9)]
+                    spacing: dp(4)
+
+                    Label:
+                        text: '识别与存储'
+                        font_size: '14sp'
+                        bold: True
+                        color: app.palette['text']
+                        halign: 'left'
+                        valign: 'middle'
+                        text_size: self.width, self.height
+                        size_hint_y: None
+                        height: dp(20)
+
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(36)
+                        spacing: dp(6)
+                        Label:
+                            text: '开启梦话转写（whisper.cpp 本地）'
+                            font_size: '12.5sp'
+                            color: app.palette['text']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(2)
+                            text_size: None, self.height
+                            valign: 'middle'
+                        Widget:
+                            size_hint_x: 1
+                        AnchorLayout:
+                            size_hint_x: None
+                            width: dp(56)
+                            Switch:
+                                id: speech_switch
+                                size_hint: None, None
+                                size: dp(46), dp(26)
+                                active: app.pref_enable_speech
+                                on_active: app.on_switch_toggle('enable_speech_transcribe', self.active)
+
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(36)
+                        spacing: dp(6)
+                        Label:
+                            text: '保存媒体（关闭后只分析不存音视频）'
+                            font_size: '12.5sp'
+                            color: app.palette['text']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(2)
+                            text_size: None, self.height
+                            valign: 'middle'
+                        Widget:
+                            size_hint_x: 1
+                        AnchorLayout:
+                            size_hint_x: None
+                            width: dp(56)
+                            Switch:
+                                id: media_switch
+                                size_hint: None, None
+                                size: dp(46), dp(26)
+                                active: app.pref_save_media
+                                on_active: app.on_switch_toggle('save_media', self.active)
+
+                    Label:
+                        text: '自动清理旧数据'
+                        font_size: '11.5sp'
+                        color: app.palette['muted']
+                        halign: 'left'
+                        valign: 'middle'
+                        text_size: self.width, self.height
+                        size_hint_y: None
+                        height: dp(18)
+
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(32)
+                        spacing: dp(5)
+                        Chip:
+                            id: clean_3
+                            group: 'clean_days'
+                            text: '3 天'
+                            on_state: app.on_clean_chip(self.state, 3)
+                        Chip:
+                            id: clean_7
+                            group: 'clean_days'
+                            text: '7 天'
+                            on_state: app.on_clean_chip(self.state, 7)
+                        Chip:
+                            id: clean_14
+                            group: 'clean_days'
+                            text: '14 天'
+                            on_state: app.on_clean_chip(self.state, 14)
+                        Chip:
+                            id: clean_30
+                            group: 'clean_days'
+                            text: '30 天'
+                            on_state: app.on_clean_chip(self.state, 30)
+                        Chip:
+                            id: clean_off
+                            group: 'clean_days'
+                            text: '关闭'
+                            on_state: app.on_clean_chip(self.state, 0)
+
+                    Label:
+                        text: '自动清理在启动和开始监测时执行，只删除 App 私有目录内过期的日期文件夹。'
+                        font_size: '10sp'
+                        color: app.palette['dim']
+                        halign: 'left'
+                        valign: 'top'
+                        text_size: self.width, None
+                        size_hint_y: None
+                        height: dp(28)
+
+                # ---- 存储占用 ----
+                Card:
+                    orientation: 'vertical'
+                    size_hint_y: None
+                    height: dp(162)
+                    padding: [dp(12), dp(9), dp(12), dp(9)]
+                    spacing: dp(4)
+
+                    Label:
+                        text: '存储占用'
+                        font_size: '14sp'
+                        bold: True
+                        color: app.palette['text']
+                        halign: 'left'
+                        valign: 'middle'
+                        text_size: self.width, self.height
+                        size_hint_y: None
+                        height: dp(20)
+
+                    Label:
+                        text: app.storage_used_text
+                        font_size: '12sp'
+                        color: app.palette['text']
+                        halign: 'left'
+                        valign: 'middle'
+                        text_size: self.width, self.height
+                        size_hint_y: None
+                        height: dp(18)
+
+                    Label:
+                        text: app.storage_free_text
+                        font_size: '12sp'
+                        color: app.palette['muted']
+                        halign: 'left'
+                        valign: 'middle'
+                        text_size: self.width, self.height
+                        size_hint_y: None
+                        height: dp(18)
+
+                    Label:
+                        text: app.storage_detail_text
+                        font_size: '10sp'
+                        color: app.palette['dim']
+                        halign: 'left'
+                        valign: 'top'
+                        text_size: self.width, None
+                        size_hint_y: None
+                        height: dp(28)
+
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(34)
+                        spacing: dp(7)
+                        SecondaryButton:
+                            text: '刷新'
+                            font_size: '12.5sp'
+                            size_hint_x: 0.65
+                            on_release: app.refresh_diagnostics()
+                        GhostButton:
+                            text: '立即清理过期数据'
+                            font_size: '12.5sp'
+                            size_hint_x: 1.55
+                            on_release: app.cleanup_now()
+
+                # ---- 权限与保活 ----
+                Card:
+                    orientation: 'vertical'
+                    size_hint_y: None
+                    height: dp(204)
+                    padding: [dp(12), dp(9), dp(12), dp(9)]
+                    spacing: dp(4)
+
+                    Label:
+                        text: '权限与后台保活'
+                        font_size: '14sp'
+                        bold: True
+                        color: app.palette['text']
+                        halign: 'left'
+                        valign: 'middle'
+                        text_size: self.width, self.height
+                        size_hint_y: None
+                        height: dp(20)
+
+                    Label:
+                        text: app.battery_status_text
+                        font_size: '11.5sp'
+                        color: app.palette['muted']
+                        halign: 'left'
+                        valign: 'middle'
+                        text_size: self.width, self.height
+                        size_hint_y: None
+                        height: dp(18)
+
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(36)
+                        spacing: dp(7)
+                        SecondaryButton:
+                            text: '应用权限设置'
+                            font_size: '12.5sp'
+                            size_hint_x: 1
+                            on_release: app.open_app_permission_settings()
+                        SecondaryButton:
+                            text: '忽略电池优化'
+                            font_size: '12.5sp'
+                            size_hint_x: 1
+                            on_release: app.request_ignore_battery()
+
+                    Label:
+                        text: '风险提示：国内厂商的省电 / 自启动策略可能在熄屏后终止进程，无法 100% 保证整夜连续运行。请将 SleepWatcher 设为「手动管理 / 允许自启动 / 不限制后台耗电」，并保持充电。'
+                        font_size: '10.5sp'
+                        color: app.palette['amber']
+                        halign: 'left'
+                        valign: 'top'
+                        text_size: self.width, None
+                        size_hint_y: None
+                        height: self.texture_size[1] + dp(4)
+
+                # ---- 免责声明 ----
+                Card:
+                    orientation: 'vertical'
+                    size_hint_y: None
+                    height: dp(122)
+                    padding: [dp(12), dp(9), dp(12), dp(9)]
+                    spacing: dp(4)
+
+                    Label:
+                        text: '免责声明'
+                        font_size: '14sp'
+                        bold: True
+                        color: app.palette['text']
+                        halign: 'left'
+                        valign: 'middle'
+                        text_size: self.width, self.height
+                        size_hint_y: None
+                        height: dp(20)
+
+                    Label:
+                        text: '本软件仅作娱乐参考，非医疗设备，不能用于诊断、治疗或预防任何疾病，也不能替代专业医疗建议。使用本软件及其输出结果所产生的任何后果由用户自行承担。'
+                        font_size: '10.5sp'
+                        color: app.palette['muted']
+                        halign: 'left'
+                        valign: 'top'
+                        text_size: self.width, None
+                        size_hint_y: None
+                        height: self.texture_size[1] + dp(4)
+
+                Label:
+                    text: 'SleepWatcher v1.0.0 · 全本地离线 · 不上传任何音视频与事件数据'
+                    font_size: '10sp'
+                    color: app.palette['dim']
+                    halign: 'center'
+                    valign: 'middle'
+                    text_size: self.width, self.height
+                    size_hint_y: None
+                    height: dp(22)
+
+        PrimaryButton:
+            text: '返回监测'
+            font_size: '14sp'
+            size_hint_y: None
+            height: dp(42)
+            on_release: app.go_monitor()

@@ -1,0 +1,501 @@
+# ============================================================================
+# SleepWatcher UI — 公共样式（本文件最先加载，规则对各页面生效）
+# ============================================================================
+
+<Card>:
+    canvas.before:
+        Color:
+            rgba: app.palette[self.bg_hex]
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(16)]
+
+<AppButton>:
+    background_normal: ''
+    background_down: ''
+    background_color: 0, 0, 0, 0
+    color: self.fg_color
+    font_size: '14sp'
+    halign: 'center'
+    valign: 'middle'
+    opacity: 1.0 if not self.disabled else 0.42
+    canvas.before:
+        Color:
+            rgba: self.bg_color
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(13)]
+
+<Chip>:
+    background_normal: ''
+    background_down: ''
+    background_color: 0, 0, 0, 0
+    color: app.palette['ink'] if self.state == 'down' else app.palette['muted']
+    font_size: '11.5sp'
+    bold: False
+    halign: 'center'
+    valign: 'middle'
+    size_hint_y: None
+    height: dp(32)
+    canvas.before:
+        Color:
+            rgba: app.palette['accent'] if self.state == 'down' else app.palette['surface2']
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(16)]
+
+<Badge>:
+    size_hint: None, None
+    height: dp(22)
+    width: self.texture_size[0] + dp(16)
+    color: self.fg_color
+    font_size: '11sp'
+    bold: True
+    halign: 'center'
+    valign: 'middle'
+    canvas.before:
+        Color:
+            rgba: self.bg_color
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(8)]
+
+<StatCell>:
+    orientation: 'vertical'
+    size_hint_y: None
+    height: dp(48)
+    padding: [dp(8), dp(4), dp(8), dp(4)]
+    spacing: 0
+    canvas.before:
+        Color:
+            rgba: app.palette['surface2']
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(11)]
+    Label:
+        text: root.title
+        font_size: '10.5sp'
+        color: app.palette['muted']
+        halign: 'left'
+        valign: 'middle'
+        text_size: self.width, self.height
+        size_hint_y: 0.42
+    Label:
+        text: root.value
+        font_size: '16sp'
+        bold: True
+        color: root.value_color
+        halign: 'left'
+        valign: 'middle'
+        text_size: self.width, self.height
+        size_hint_y: 0.58
+
+<HistoryCard>:
+    background_normal: ''
+    background_down: ''
+    background_color: 0, 0, 0, 0
+    markup: True
+    halign: 'left'
+    valign: 'middle'
+    font_size: '13sp'
+    color: app.palette['text']
+    padding: [dp(14), dp(7), dp(14), dp(7)]
+    text_size: self.width - dp(28), self.height - dp(14)
+    size_hint_y: None
+    height: dp(88)
+    canvas.before:
+        Color:
+            rgba: app.palette['surface']
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(15)]
+
+# ============================================================================
+# 页面 1：监测主页
+# ============================================================================
+
+<MonitorScreen>:
+    BoxLayout:
+        orientation: 'vertical'
+        padding: [dp(12), dp(8), dp(12), dp(10)]
+        spacing: dp(8)
+
+        # ---- 1. 顶部状态栏 ----
+        Card:
+            size_hint_y: None
+            height: dp(94)
+            orientation: 'vertical'
+            padding: [dp(11), dp(8), dp(11), dp(8)]
+            spacing: dp(6)
+
+            BoxLayout:
+                size_hint_y: None
+                height: dp(24)
+                spacing: dp(6)
+
+                Label:
+                    text: '●'
+                    font_size: '12sp'
+                    color: app.status_color
+                    size_hint_x: None
+                    width: dp(12)
+                    text_size: None, self.height
+                    valign: 'middle'
+                Label:
+                    text: app.status_text
+                    font_size: '17sp'
+                    bold: True
+                    color: app.status_color
+                    size_hint_x: None
+                    width: self.texture_size[0] + dp(2)
+                    halign: 'left'
+                    valign: 'middle'
+                    text_size: None, self.height
+                Label:
+                    text: app.elapsed_text
+                    font_size: '11.5sp'
+                    color: app.palette['dim']
+                    size_hint_x: None
+                    width: self.texture_size[0] + dp(2)
+                    halign: 'left'
+                    valign: 'middle'
+                    text_size: None, self.height
+                Widget:
+                Badge:
+                    text: app.mode_badge_text
+                    bg_color: app.mode_badge_bg
+                    fg_color: app.mode_badge_fg
+                    height: dp(22)
+                GhostButton:
+                    text: '历史'
+                    font_size: '11.5sp'
+                    size_hint: None, None
+                    size: dp(44), dp(24)
+                    bg_color: app.palette['surface2']
+                    on_release: app.open_history()
+
+            BoxLayout:
+                size_hint_y: None
+                height: dp(48)
+                spacing: dp(7)
+
+                StatCell:
+                    title: '打鼾'
+                    value: app.snore_count
+                    value_color: app.palette['red']
+                StatCell:
+                    title: '梦话'
+                    value: app.talk_count
+                    value_color: app.palette['blue']
+                StatCell:
+                    title: '翻身'
+                    value: app.turn_count
+                    value_color: app.palette['green']
+                StatCell:
+                    title: '预计可录'
+                    value: app.remaining_text
+                    value_color: app.palette['accent']
+
+        # ---- 2. 视频预览 ----
+        Card:
+            bg_hex: 'bg'
+            size_hint_y: 1
+            padding: [dp(4), dp(4), dp(4), dp(4)]
+            FloatLayout:
+                VideoPreview:
+                    id: preview
+                    size_hint: 1, 1
+                    pos_hint: {'x': 0, 'y': 0}
+                Label:
+                    text: app.preview_hint
+                    opacity: 1 if (preview.texture is None and app.preview_hint) else 0
+                    color: app.preview_hint_color
+                    font_size: '13sp'
+                    halign: 'center'
+                    valign: 'middle'
+                    text_size: self.size
+                    size_hint: 1, 1
+                    pos_hint: {'x': 0, 'y': 0}
+                Badge:
+                    text: app.preview_badge_text
+                    bg_color: app.palette['surface2']
+                    fg_color: app.palette['muted']
+                    pos_hint: {'x': 0.03, 'top': 0.94}
+                Badge:
+                    text: app.low_light_text
+                    opacity: 1 if app.low_light_text else 0
+                    bg_color: app.palette['amber_soft']
+                    fg_color: app.palette['amber']
+                    pos_hint: {'right': 0.97, 'top': 0.94}
+
+        # ---- 3. 可视化面板 ----
+        Card:
+            orientation: 'vertical'
+            size_hint_y: None
+            height: dp(176)
+            padding: [dp(11), dp(8), dp(11), dp(7)]
+            spacing: dp(2)
+
+            BoxLayout:
+                size_hint_y: None
+                height: dp(20)
+                spacing: dp(6)
+                Label:
+                    text: '声音与体动'
+                    font_size: '13sp'
+                    bold: True
+                    color: app.palette['text']
+                    size_hint_x: None
+                    width: self.texture_size[0] + dp(2)
+                    text_size: None, self.height
+                    valign: 'middle'
+                Widget:
+                Label:
+                    text: app.sound_state_text
+                    font_size: '10.5sp'
+                    color: app.palette['accent']
+                    size_hint_x: None
+                    width: self.texture_size[0] + dp(2)
+                    halign: 'right'
+                    valign: 'middle'
+                    text_size: None, self.height
+
+            WaveformView:
+                id: waveform
+                size_hint_y: None
+                height: dp(48)
+
+            MotionCurveView:
+                id: motion_curve
+                size_hint_y: None
+                height: dp(46)
+
+            BoxLayout:
+                size_hint_y: None
+                height: dp(12)
+                Label:
+                    text: '−30s'
+                    font_size: '9sp'
+                    color: app.palette['dim']
+                    halign: 'left'
+                    valign: 'middle'
+                    text_size: self.width, self.height
+                Label:
+                    text: '−20s'
+                    font_size: '9sp'
+                    color: app.palette['dim']
+                    halign: 'center'
+                    valign: 'middle'
+                    text_size: self.width, self.height
+                Label:
+                    text: '−10s'
+                    font_size: '9sp'
+                    color: app.palette['dim']
+                    halign: 'center'
+                    valign: 'middle'
+                    text_size: self.width, self.height
+                Label:
+                    text: '现在'
+                    font_size: '9sp'
+                    color: app.palette['dim']
+                    halign: 'right'
+                    valign: 'middle'
+                    text_size: self.width, self.height
+
+            Label:
+                text: app.engine_notice
+                font_size: '9.5sp'
+                color: app.engine_notice_color
+                halign: 'left'
+                valign: 'middle'
+                text_size: self.width, dp(26)
+                size_hint_y: None
+                height: dp(26)
+
+        # ---- 4. 横向时间轴 ----
+        Card:
+            orientation: 'vertical'
+            size_hint_y: None
+            height: dp(80)
+            padding: [dp(11), dp(7), dp(11), dp(7)]
+            spacing: dp(4)
+
+            BoxLayout:
+                size_hint_y: None
+                height: dp(18)
+                spacing: dp(5)
+                Label:
+                    text: '事件时间轴'
+                    font_size: '12.5sp'
+                    bold: True
+                    color: app.palette['text']
+                    size_hint_x: None
+                    width: self.texture_size[0] + dp(2)
+                    text_size: None, self.height
+                    valign: 'middle'
+                Widget:
+                Label:
+                    text: '● 打鼾'
+                    font_size: '10sp'
+                    color: app.palette['red']
+                    size_hint_x: None
+                    width: self.texture_size[0] + dp(2)
+                    text_size: None, self.height
+                    valign: 'middle'
+                Label:
+                    text: '● 梦话'
+                    font_size: '10sp'
+                    color: app.palette['blue']
+                    size_hint_x: None
+                    width: self.texture_size[0] + dp(2)
+                    text_size: None, self.height
+                    valign: 'middle'
+                Label:
+                    text: '● 翻身'
+                    font_size: '10sp'
+                    color: app.palette['green']
+                    size_hint_x: None
+                    width: self.texture_size[0] + dp(2)
+                    text_size: None, self.height
+                    valign: 'middle'
+                Label:
+                    text: '点击回放'
+                    font_size: '9.5sp'
+                    color: app.palette['dim']
+                    size_hint_x: None
+                    width: self.texture_size[0] + dp(2)
+                    text_size: None, self.height
+                    valign: 'middle'
+
+            TimelineStrip:
+                id: timeline
+                size_hint_y: None
+                height: dp(42)
+
+        # ---- 5. 灵敏度滑块 ----
+        Card:
+            orientation: 'vertical'
+            size_hint_y: None
+            height: dp(112)
+            padding: [dp(11), dp(6), dp(11), dp(6)]
+            spacing: 0
+
+            BoxLayout:
+                size_hint_y: None
+                height: dp(18)
+                spacing: dp(6)
+                Label:
+                    text: '音频灵敏度'
+                    font_size: '12sp'
+                    color: app.palette['muted']
+                    size_hint_x: None
+                    width: self.texture_size[0] + dp(2)
+                    text_size: None, self.height
+                    valign: 'middle'
+                Label:
+                    text: app.audio_threshold_text
+                    font_size: '9.5sp'
+                    color: app.palette['dim']
+                    size_hint_x: None
+                    width: self.texture_size[0] + dp(2)
+                    text_size: None, self.height
+                    valign: 'middle'
+                Widget:
+                Label:
+                    text: app.audio_sens_text
+                    font_size: '11.5sp'
+                    bold: True
+                    color: app.palette['accent']
+                    size_hint_x: None
+                    width: self.texture_size[0] + dp(2)
+                    halign: 'right'
+                    text_size: None, self.height
+                    valign: 'middle'
+
+            Slider:
+                size_hint_y: None
+                height: dp(32)
+                min: 0.0
+                max: 1.0
+                step: 0.01
+                value: app.audio_sens
+                cursor_size: (dp(18), dp(18))
+                value_track: True
+                value_track_color: app.palette['accent']
+                on_value: app.on_audio_sens_change(self.value)
+
+            BoxLayout:
+                size_hint_y: None
+                height: dp(18)
+                spacing: dp(6)
+                Label:
+                    text: '动作灵敏度'
+                    font_size: '12sp'
+                    color: app.palette['muted']
+                    size_hint_x: None
+                    width: self.texture_size[0] + dp(2)
+                    text_size: None, self.height
+                    valign: 'middle'
+                Label:
+                    text: app.motion_threshold_text
+                    font_size: '9.5sp'
+                    color: app.palette['dim']
+                    size_hint_x: None
+                    width: self.texture_size[0] + dp(2)
+                    text_size: None, self.height
+                    valign: 'middle'
+                Widget:
+                Label:
+                    text: app.motion_sens_text
+                    font_size: '11.5sp'
+                    bold: True
+                    color: app.palette['green']
+                    size_hint_x: None
+                    width: self.texture_size[0] + dp(2)
+                    halign: 'right'
+                    text_size: None, self.height
+                    valign: 'middle'
+
+            Slider:
+                size_hint_y: None
+                height: dp(32)
+                min: 0.0
+                max: 1.0
+                step: 0.01
+                value: app.motion_sens
+                cursor_size: (dp(18), dp(18))
+                value_track: True
+                value_track_color: app.palette['green']
+                on_value: app.on_motion_sens_change(self.value)
+
+        # ---- 6. 底部操作按钮 ----
+        BoxLayout:
+            size_hint_y: None
+            height: dp(44)
+            spacing: dp(7)
+
+            AppButton:
+                text: app.toggle_btn_text
+                font_size: '14sp'
+                bold: True
+                size_hint_x: 1.35
+                bg_color: app.toggle_btn_bg
+                fg_color: app.toggle_btn_fg
+                disabled: not app.toggle_enabled
+                on_release: app.toggle_monitoring()
+            SecondaryButton:
+                text: '查看报告回放'
+                font_size: '12.5sp'
+                size_hint_x: 1.15
+                on_release: app.open_report()
+            GhostButton:
+                text: '设置'
+                font_size: '12.5sp'
+                size_hint_x: 0.70
+                on_release: app.open_settings()

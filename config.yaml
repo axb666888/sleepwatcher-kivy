@@ -1,0 +1,9 @@
+# SleepWatcher 默认配置（设置页修改后会保存到 App 私有目录 preferences.json）
+audio_conf_threshold: 0.6
+motion_threshold: 12.0
+pre_buffer_seconds: 3
+min_event_gap_seconds: 2
+auto_clean_days: 14
+enable_speech_transcribe: true
+save_media: true
+default_record_mode: "event" # event=事件触发录制 / continuous=整夜连续录制

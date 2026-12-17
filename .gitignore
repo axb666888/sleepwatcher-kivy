@@ -1,0 +1,24 @@
+# ---- buildozer / python-for-android ----
+.buildozer/
+bin/
+dist/
+buildozer.log
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+
+# ---- 运行时数据 / 调试产物 ----
+data/
+exports/
+logs/
+tmp/
+_preview/
+.workbuddy/
+
+# ---- 本机工具 ----
+*.apk
+*.aab

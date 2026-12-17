@@ -1,0 +1,270 @@
+# ============================================================================
+# 页面 2：报告 & 回放
+# ============================================================================
+
+<ReportScreen>:
+    BoxLayout:
+        orientation: 'vertical'
+        padding: [dp(12), dp(8), dp(12), dp(10)]
+        spacing: dp(8)
+
+        # ---- 顶栏 ----
+        BoxLayout:
+            size_hint_y: None
+            height: dp(36)
+            spacing: dp(8)
+            GhostButton:
+                text: '‹ 监测'
+                font_size: '12.5sp'
+                size_hint: None, None
+                size: dp(66), dp(32)
+                on_release: app.report_back()
+            Label:
+                text: '报告与回放'
+                font_size: '19sp'
+                bold: True
+                color: app.palette['text']
+                size_hint_x: None
+                width: self.texture_size[0] + dp(2)
+                text_size: None, self.height
+                valign: 'middle'
+            Widget:
+            Label:
+                text: app.report_date_text
+                font_size: '12sp'
+                color: app.palette['muted']
+                size_hint_x: None
+                width: self.texture_size[0] + dp(2)
+                halign: 'right'
+                text_size: None, self.height
+                valign: 'middle'
+
+        ScrollView:
+            id: report_scroll
+            size_hint_y: 1
+            scroll_type: ['content']
+            do_scroll_x: False
+            BoxLayout:
+                id: report_content
+                orientation: 'vertical'
+                size_hint_y: None
+                height: self.minimum_height
+                spacing: dp(10)
+                padding: [0, 0, 0, dp(4)]
+
+                # ---- 摘要卡片 ----
+                Card:
+                    orientation: 'vertical'
+                    size_hint_y: None
+                    height: dp(142)
+                    padding: [dp(12), dp(9), dp(12), dp(10)]
+                    spacing: dp(5)
+
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(26)
+                        Label:
+                            text: app.report_date_text
+                            font_size: '15sp'
+                            bold: True
+                            color: app.palette['text']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(2)
+                            text_size: None, self.height
+                            valign: 'middle'
+                        Widget:
+                        Label:
+                            text: '本次睡眠总时长'
+                            font_size: '10.5sp'
+                            color: app.palette['muted']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(2)
+                            halign: 'right'
+                            text_size: None, self.height
+                            valign: 'middle'
+
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(36)
+                        Label:
+                            text: app.report_duration_text
+                            font_size: '23sp'
+                            bold: True
+                            color: app.palette['accent']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(4)
+                            text_size: None, self.height
+                            valign: 'middle'
+                        Label:
+                            text: '  本夜统计'
+                            font_size: '10.5sp'
+                            color: app.palette['dim']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(2)
+                            text_size: None, self.height
+                            valign: 'middle'
+                        Widget:
+
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(48)
+                        spacing: dp(7)
+                        StatCell:
+                            title: '打鼾总时长'
+                            value: app.report_snore_duration_text
+                            value_color: app.palette['red']
+                        StatCell:
+                            title: '梦话条数'
+                            value: app.report_talk_count_text
+                            value_color: app.palette['blue']
+                        StatCell:
+                            title: '翻身次数'
+                            value: app.report_turn_count_text
+                            value_color: app.palette['green']
+
+                # ---- 播放器卡片 ----
+                Card:
+                    id: player_card
+                    orientation: 'vertical'
+                    size_hint_y: None
+                    height: dp(272) + ((notice_label.texture_size[1] + dp(4)) if app.report_notice else dp(0))
+                    padding: [dp(10), dp(8), dp(10), dp(8)]
+                    spacing: dp(4)
+
+                    FloatLayout:
+                        size_hint_y: None
+                        height: dp(176)
+                        PlayerSurface:
+                            id: player
+                            size_hint: 1, 1
+                            pos_hint: {'x': 0, 'y': 0}
+                        Label:
+                            text: app.report_player_hint
+                            opacity: app.report_player_hint_opacity
+                            color: app.palette['muted']
+                            font_size: '13sp'
+                            halign: 'center'
+                            valign: 'middle'
+                            text_size: self.size
+                            size_hint: 1, 1
+                            pos_hint: {'x': 0, 'y': 0}
+
+                    SeekBar:
+                        id: seekbar
+                        size_hint_y: None
+                        height: dp(34)
+                        enabled: app.report_seek_enabled
+
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(32)
+                        spacing: dp(7)
+                        SecondaryButton:
+                            text: app.report_play_text
+                            font_size: '12.5sp'
+                            size_hint: None, None
+                            size: dp(90), dp(32)
+                            disabled: not app.report_play_enabled
+                            on_release: app.report_screen.toggle_play()
+                        Label:
+                            text: app.report_time_text
+                            font_size: '11sp'
+                            color: app.palette['muted']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(2)
+                            text_size: None, self.height
+                            valign: 'middle'
+                        Widget:
+                        Label:
+                            text: '点击彩色标记跳转'
+                            font_size: '10sp'
+                            color: app.palette['dim']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(2)
+                            halign: 'right'
+                            text_size: None, self.height
+                            valign: 'middle'
+
+                    Label:
+                        id: notice_label
+                        text: app.report_notice
+                        font_size: '10.5sp'
+                        color: app.report_notice_color
+                        halign: 'left'
+                        valign: 'top'
+                        text_size: self.width, None
+                        size_hint_y: None
+                        opacity: 1 if app.report_notice else 0
+                        height: (self.texture_size[1] + dp(2)) if app.report_notice else dp(0)
+
+                # ---- 事件列表标题 ----
+                BoxLayout:
+                    size_hint_y: None
+                    height: dp(26)
+                    spacing: dp(6)
+                    Label:
+                        text: app.report_events_title
+                        font_size: '14sp'
+                        bold: True
+                        color: app.palette['text']
+                        size_hint_x: None
+                        width: self.texture_size[0] + dp(2)
+                        text_size: None, self.height
+                        valign: 'middle'
+                    Widget:
+                    Label:
+                        text: app.report_selection_text
+                        font_size: '10.5sp'
+                        color: app.palette['dim']
+                        size_hint_x: None
+                        width: self.texture_size[0] + dp(2)
+                        halign: 'right'
+                        text_size: None, self.height
+                        valign: 'middle'
+                    GhostButton:
+                        text: app.report_select_all_text
+                        font_size: '11sp'
+                        size_hint: None, None
+                        size: dp(66), dp(26)
+                        on_release: app.report_screen.toggle_select_all()
+
+                # ---- 事件列表（动态生成） ----
+                BoxLayout:
+                    id: events_box
+                    orientation: 'vertical'
+                    size_hint_y: None
+                    height: self.minimum_height
+                    spacing: dp(6)
+
+                Label:
+                    text: '本软件仅作娱乐参考，非医疗设备，不能用于诊断或治疗任何疾病。'
+                    font_size: '9.5sp'
+                    color: app.palette['dim']
+                    halign: 'left'
+                    valign: 'middle'
+                    text_size: self.width, None
+                    size_hint_y: None
+                    height: dp(30)
+
+        # ---- 底部操作栏 ----
+        BoxLayout:
+            size_hint_y: None
+            height: dp(44)
+            spacing: dp(7)
+            GhostButton:
+                text: '返回监测'
+                font_size: '12.5sp'
+                size_hint_x: 0.80
+                on_release: app.report_back()
+            SecondaryButton:
+                text: '导出 CSV'
+                font_size: '13sp'
+                size_hint_x: 1.0
+                disabled: not app.report_export_csv_enabled
+                on_release: app.export_report_csv()
+            PrimaryButton:
+                text: '导出选中媒体'
+                font_size: '13sp'
+                size_hint_x: 1.35
+                disabled: not app.report_export_media_enabled
+                on_release: app.export_report_media()

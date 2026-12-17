@@ -1,0 +1,21 @@
+# SleepWatcher PC 运行依赖（Android 端依赖由 buildozer.spec 的 requirements 管理）
+# 建议 Python 3.11 ~ 3.13；Windows 上 ffpyplayer 若没有现成 wheel，pip 会拉取源码/大文件，耐心等待
+kivy>=2.3.0
+PyYAML>=6.0
+numpy>=1.24
+opencv-python>=4.8; platform_system != "Android"
+
+# Android 专用（p4a recipe 提供，PC pip 会按环境标记跳过）
+audiostream; platform_system == "Android"
+pyjnius; platform_system == "Android"
+
+# PC 调试：真实麦克风采集 + 视频回放解码后端（无麦克风时自动降级为合成底噪）
+sounddevice>=0.4.6; platform_system != "Android"
+ffpyplayer>=4.5; platform_system != "Android"
+
+# 可选：PC 上真正加载 .tflite 模型进行验证（未安装时自动使用备用算法）
+# ai-edge-litert>=1.0
+# tflite-runtime>=2.14
+
+# 测试（pip install pytest）
+# pytest>=8.0
