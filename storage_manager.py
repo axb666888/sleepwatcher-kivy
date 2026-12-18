@@ -47,6 +47,7 @@ DEFAULT_CONFIG = {
     "save_video_clips": True,
     "enable_baseline_recording": True,
     "baseline_segment_seconds": 5,
+    "enable_sound_activity": True,
     "default_record_mode": "event",
 }
 CONFIG_KEYS = tuple(DEFAULT_CONFIG.keys())
@@ -129,7 +130,8 @@ def sanitize_config(raw: Optional[dict], base: Optional[dict] = None) -> dict:
         except (TypeError, ValueError):
             pass
     for key in ("enable_speech_transcribe", "save_media", "enable_audio",
-                "enable_video", "save_video_clips", "enable_baseline_recording"):
+                "enable_video", "save_video_clips", "enable_baseline_recording",
+                "enable_sound_activity"):
         if key in raw:
             result[key] = _parse_bool(raw[key], result[key])
     if "baseline_segment_seconds" in raw:
@@ -417,6 +419,7 @@ class StorageManager:
             "events": [],
             "clips": [],
             "baseline_clips": [],
+            "sound_activity": [],
         }
 
     def _normalize_day(self, raw: dict, date_str: str) -> dict:
@@ -469,6 +472,29 @@ class StorageManager:
                 "size_bytes": int(item.get("size_bytes") or 0),
             })
         base["baseline_clips"].sort(key=lambda c: (c.get("start_ts") or 0.0, c["path"]))
+        base["sound_activity"] = []
+        seen_sa = set()
+        for item in raw.get("sound_activity") or []:
+            if not isinstance(item, dict):
+                continue
+            start = _safe_float(item.get("start_ts"))
+            end = _safe_float(item.get("end_ts"))
+            if start is None or end is None or end <= start:
+                continue
+            key = (round(start, 3), round(end, 3))
+            if key in seen_sa:
+                continue
+            seen_sa.add(key)
+            base["sound_activity"].append({
+                "id": str(item.get("id") or f"sa_{int(start*1000)}"),
+                "start_ts": start,
+                "end_ts": end,
+                "peak": _clamp(float(item.get("peak") or 0.0), 0.0, 1.0),
+                "label": str(item.get("label") or "noise"),
+                "confidence": _clamp(float(item.get("confidence") or 0.0), 0.0, 1.0),
+                "windows": max(0, int(item.get("windows") or 0)),
+            })
+        base["sound_activity"].sort(key=lambda a: (a["start_ts"], a["id"]))
         derived_next = 1
         for clip in clips:
             derived_next = max(derived_next, _clip_index_from_name(clip["path"]) + 1)
@@ -625,6 +651,48 @@ class StorageManager:
             day["updated_at"] = self.clock()
             self.save_day(day)
             return {"events": removed_events, "media": removed_media}
+
+    def upsert_sound_activity(self, date_str: str, item: dict) -> dict:
+        """登记一段声音活动（有声音但未形成事件的时间窗口）。
+
+        以 (start_ts, end_ts) 去重；同一区间重复提交时合并峰值，避免重复刷屏。
+        """
+        if not isinstance(item, dict):
+            raise ValueError("invalid sound activity")
+        start = _safe_float(item.get("start_ts"))
+        end = _safe_float(item.get("end_ts"))
+        if start is None or end is None or end <= start:
+            raise ValueError("invalid sound activity time range")
+        clean = {
+            "id": str(item.get("id") or f"sa_{int(start*1000)}"),
+            "start_ts": start,
+            "end_ts": end,
+            "peak": _clamp(float(item.get("peak") or 0.0), 0.0, 1.0),
+            "label": str(item.get("label") or "noise"),
+            "confidence": _clamp(float(item.get("confidence") or 0.0), 0.0, 1.0),
+            "windows": max(0, int(item.get("windows") or 0)),
+        }
+        with self._lock:
+            day = self.load_day(date_str)
+            if day is None:
+                raise StorageError(f"day not found: {date_str}")
+            items = day.setdefault("sound_activity", [])
+            for old in items:
+                if abs(float(old.get("start_ts") or 0) - start) < 0.01 and \
+                   abs(float(old.get("end_ts") or 0) - end) < 0.01:
+                    old["peak"] = max(float(old.get("peak") or 0), clean["peak"])
+                    old["windows"] = max(int(old.get("windows") or 0), clean["windows"])
+                    self.save_day(day)
+                    return old
+            items.append(clean)
+            items.sort(key=lambda a: (a["start_ts"], a["id"]))
+            self.save_day(day)
+            return clean
+
+    def sound_activities(self, day: dict) -> list[dict]:
+        """返回按时间排序的声音活动（只读副本）。"""
+        items = (day or {}).get("sound_activity") or []
+        return [dict(a) for a in sorted(items, key=lambda a: (a.get("start_ts") or 0.0, a.get("id", "")))]
 
     def upsert_event(self, date_str: str, event: dict) -> dict:
         ev = normalize_event(event)
@@ -1057,13 +1125,14 @@ class StorageManager:
         with open(local_path, "w", newline="", encoding="utf-8-sig") as handle:
             writer = csv.writer(handle)
             writer.writerow([
-                "date", "event_id", "type", "label", "start_time", "end_time",
+                "date", "category", "event_id", "type", "label", "start_time", "end_time",
                 "start_ts", "end_ts", "duration_seconds", "confidence",
                 "transcript", "media_path",
             ])
             for ev in rows:
                 writer.writerow([
                     date_str,
+                    "event",
                     ev["id"],
                     ev["type"],
                     event_label(ev["type"]),
@@ -1075,6 +1144,23 @@ class StorageManager:
                     f"{ev.get('confidence', 0.0):.3f}",
                     ev.get("transcript", ""),
                     ev.get("media_path") or "",
+                ])
+            # 声音活动：有声音但未形成事件，单独一行类别，便于离线分析
+            for activity in self.sound_activities(day):
+                writer.writerow([
+                    date_str,
+                    "sound_activity",
+                    activity.get("id", ""),
+                    "sound",
+                    "声音活动（未识别成事件）",
+                    datetime.fromtimestamp(activity["start_ts"]).isoformat(timespec="milliseconds"),
+                    datetime.fromtimestamp(activity["end_ts"]).isoformat(timespec="milliseconds"),
+                    f"{activity['start_ts']:.3f}",
+                    f"{activity['end_ts']:.3f}",
+                    f"{max(0.0, activity['end_ts'] - activity['start_ts']):.3f}",
+                    f"{activity.get('confidence', 0.0):.3f}",
+                    f"peak={activity.get('peak', 0.0):.3f}",
+                    "",
                 ])
         try:
             location = self._publish_mediastore(local_path, filename, "text/csv", is_video=False)
@@ -1193,6 +1279,20 @@ class StorageManager:
             end_ts = clip.get("end_ts") or day.get("session_ended_at")
             duration = max(0.1, (end_ts - base_ts)) if base_ts is not None and end_ts is not None else 0.0
             markers = [marker(ev, base_ts, duration) for ev in sorted(events, key=lambda e: e["start_ts"])]
+            # 声音活动：有声音但未形成事件的时间点，用琥珀竖线标记，点击跳到底稿对应位置
+            for activity in self.sound_activities(day):
+                offset = max(0.0, min(duration, float(activity["start_ts"]) - base_ts))
+                markers.append({
+                    "event_id": activity.get("id") or f"sa_{int(activity['start_ts']*1000)}",
+                    "type": "sound",
+                    "label": "声音活动",
+                    "offset_seconds": offset,
+                    "end_offset_seconds": max(
+                        offset, min(duration, float(activity["end_ts"]) - base_ts)
+                    ),
+                    "fraction": (offset / duration) if duration > 0 else 0.0,
+                })
+            markers.sort(key=lambda m: m["offset_seconds"])
             plan.update({
                 "media_path": clip["path"],
                 "base_ts": base_ts,

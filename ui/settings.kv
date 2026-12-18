@@ -349,6 +349,40 @@
                                 active: app.pref_enable_baseline
                                 on_active: app.on_switch_toggle('enable_baseline_recording', self.active)
 
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(36)
+                        spacing: dp(6)
+                        Label:
+                            text: '声音活动标记（有声音未成事件时打点）'
+                            font_size: '12.5sp'
+                            color: app.palette['text']
+                            size_hint_x: None
+                            width: self.texture_size[0] + dp(2)
+                            text_size: None, self.height
+                            valign: 'middle'
+                        Widget:
+                            size_hint_x: 1
+                        AnchorLayout:
+                            size_hint_x: None
+                            width: dp(56)
+                            Switch:
+                                id: sound_activity_switch
+                                size_hint: None, None
+                                size: dp(46), dp(26)
+                                active: app.pref_enable_sound_activity
+                                on_active: app.on_switch_toggle('enable_sound_activity', self.active)
+
+                    Label:
+                        text: '声音活动：在报告页时间轴用琥珀竖线标出「有声音但没识别成事件」的时刻，点击直接跳到底稿回放'
+                        font_size: '10.5sp'
+                        color: app.palette['muted']
+                        halign: 'left'
+                        valign: 'middle'
+                        text_size: self.width, self.height
+                        size_hint_y: None
+                        height: dp(28)
+
                     Label:
                         text: '底稿每 5 分钟落一段；即使一个事件都没识别到，也能在报告页回听回看整夜原始记录'
                         font_size: '10.5sp'

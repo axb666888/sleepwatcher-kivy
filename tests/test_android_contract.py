@@ -336,3 +336,16 @@ def test_baseline_native_compatibility():
     assert "jarray" not in cls
     # 1fps 抽帧避免手机 OOM
     assert "BASELINE_VIDEO_FPS" in cls
+
+
+def test_sound_activity_android_contract():
+    """声音活动记录必须是纯 Python，且配置契约完整。"""
+    from sound_activity import SoundActivityTracker
+    from storage_manager import DEFAULT_CONFIG, sanitize_config
+    assert DEFAULT_CONFIG["enable_sound_activity"] is True
+    assert sanitize_config({'enable_sound_activity': False})['enable_sound_activity'] is False
+    tracker = SoundActivityTracker()
+    assert tracker.is_activity('noise', {'silence': 0.1, 'noise': 0.8}) is True
+    assert tracker.is_activity('silence', {'silence': 0.95}) is False
+    storage_text = (ROOT / "storage_manager.py").read_text(encoding="utf-8")
+    assert "sound_activity" in storage_text and "upsert_sound_activity" in storage_text

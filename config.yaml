@@ -10,3 +10,7 @@ default_record_mode: "event" # event=事件触发录制 / continuous=整夜连�
 # 全程底稿：即使未识别到任何事件也保留原始音视频（漏检兜底）
 enable_baseline_recording: true
 baseline_segment_seconds: 5   # 每段落盘分钟数（1-60）
+# 声音活动标记：有声音但未识别成事件时，在时间轴打点便于回听
+enable_sound_activity: true
+# 声音活动标记：有声音但未识别成事件时，在时间轴打点便于回听
+enable_sound_activity: true

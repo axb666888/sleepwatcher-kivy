@@ -59,6 +59,7 @@ from camera_bridge import warmup_camera_bridge
 from pipeline_audio import AudioPipeline, clean_transcript, warmup_audio_bridge
 from pipeline_motion import MotionPipeline
 from recorder import Recorder, ffmpeg_available
+from sound_activity import SoundActivityTracker
 from storage_manager import (
     ConfigStore, MIN_FREE_BYTES, RECORD_MODES, StorageManager,
     format_duration, human_bytes, local_date_str,
@@ -536,6 +537,11 @@ class SeekBar(Widget):
                 except (TypeError, ValueError, IndexError):
                     continue
                 mx = pad_x + _clamp(mf) * plot_w
+                if etype == "sound":
+                    # 声音活动：琥珀色小竖线，与事件圆点区分
+                    Color(rgba=hex_rgb(COLORS["amber"], alpha))
+                    Ellipse(pos=(mx - dp(2), marker_y - dp(5)), size=(dp(4), dp(10)))
+                    continue
                 color = EVENT_META.get(etype, {}).get("color", PALETTE["muted"])
                 Color(color[0], color[1], color[2], alpha)
                 Ellipse(pos=(mx - dp(3), marker_y - dp(3)), size=(dp(6), dp(6)))
@@ -1335,6 +1341,8 @@ class MonitorController:
         self.waveform = deque(maxlen=300)
         self.motion_samples = deque(maxlen=300)
         self.last_stats = {"snore_count": 0, "sleep_talk_count": 0, "turn_count": 0, "snore_duration": 0.0}
+        self._sound_tracker = None  # type: SoundActivityTracker | None
+        self._sound_activities: list[dict] = []
         self._stop_started = False
 
     # ------------------------------------------------------------- 线程 → UI
@@ -1357,7 +1365,13 @@ class MonitorController:
             self.waveform.clear()
             self.motion_samples.clear()
             self.last_stats = {"snore_count": 0, "sleep_talk_count": 0, "turn_count": 0, "snore_duration": 0.0}
+            self._sound_activities = []
+            self._sound_tracker = None
             config = self.store.config
+            if config.get("enable_sound_activity", True):
+                self._sound_tracker = SoundActivityTracker(
+                    threshold=float(config.get("audio_conf_threshold", 0.6))
+                )
             mode = str(config.get("default_record_mode", "event"))
             self.audio_enabled = bool(config.get("enable_audio", True))
             self.video_enabled = bool(config.get("enable_video", True))
@@ -1476,6 +1490,14 @@ class MonitorController:
                     pipeline.stop()
                 except Exception:
                     pass
+        tracker = self._sound_tracker
+        if tracker is not None:
+            try:
+                tail = tracker.close_current()
+            except Exception:
+                tail = None
+            if tail is not None:
+                self._commit_sound_activity(tail)
         now = time.time()
         clip = None
         stop_error = ""
@@ -1551,6 +1573,27 @@ class MonitorController:
 
     def _on_classification(self, ts: float, label: str, probs: dict):
         self._ui(self.app.on_sound_state, label, dict(probs or {}))
+        tracker = self._sound_tracker
+        if tracker is None:
+            return
+        try:
+            done = tracker.push(ts, label, probs or {}, window=1.0)
+        except Exception:
+            done = None
+        if done is not None:
+            self._commit_sound_activity(done)
+
+    def _commit_sound_activity(self, item: dict):
+        """保存一段声音活动到当天索引（线程安全，失败不影响主流程）。"""
+        with self._lock:
+            date_str = self.day_date
+            if not date_str:
+                return
+            self._sound_activities.append(item)
+        try:
+            self.storage.upsert_sound_activity(date_str, item)
+        except Exception:
+            pass
 
     def _on_status_merge(self, info: dict):
         with self._lock:
@@ -2076,9 +2119,24 @@ class ReportScreen(Screen):
         if total > 0:
             self.ids.player.seek_seconds(_clamp(fraction) * total)
 
-    def _on_marker_click(self, event_id: str):
-        field = (self.plan or {}).get("media_field", "media_path")
-        self.play_event(event_id, autoplay=True, media_field=field)
+    def _on_marker_click(self, marker_id: str):
+        plan = self.plan or {}
+        # 声音活动标记：id 为 sa_*，跳到底稿对应时间回放
+        if str(marker_id).startswith("sa_"):
+            target = next(
+                (m for m in plan.get("markers", []) if m.get("event_id") == marker_id), None
+            )
+            if target is None:
+                return
+            offset = float(target.get("offset_seconds") or 0.0)
+            self.ids.player.seek_seconds(offset)
+            self.ids.player.play()
+            self.app.report_player_hint = (
+                f"声音活动 {target.get('label')} · {_fmt_mmss(offset)} · 底稿回放中"
+            )
+            return
+        field = plan.get("media_field", "media_path")
+        self.play_event(marker_id, autoplay=True, media_field=field)
 
     def _sync_player_hint(self):
         placeholder = self.ids.player._placeholder
@@ -2214,6 +2272,7 @@ class SettingsScreen(Screen):
         ids.video_switch.active = bool(config.get("enable_video", True))
         ids.video_clip_switch.active = bool(config.get("save_video_clips", True))
         ids.baseline_switch.active = bool(config.get("enable_baseline_recording", True))
+        ids.sound_activity_switch.active = bool(config.get("enable_sound_activity", True))
 
 
 # =========================================================================== App
@@ -2286,6 +2345,7 @@ class SleepWatcherApp(App):
     pref_enable_video = BooleanProperty(True)
     pref_save_video = BooleanProperty(True)
     pref_enable_baseline = BooleanProperty(True)
+    pref_enable_sound_activity = BooleanProperty(True)
     storage_used_text = StringProperty("SleepWatcher 已用 --")
     storage_free_text = StringProperty("设备可用空间 --")
     storage_detail_text = StringProperty("")
@@ -2444,6 +2504,7 @@ class SleepWatcherApp(App):
             self.pref_enable_video = bool(config.get("enable_video", True))
             self.pref_save_video = bool(config.get("save_video_clips", True))
             self.pref_enable_baseline = bool(config.get("enable_baseline_recording", True))
+            self.pref_enable_sound_activity = bool(config.get("enable_sound_activity", True))
             self._update_mode_badge(config.get("default_record_mode", "event"))
         finally:
             self._syncing_settings = False
@@ -2494,6 +2555,7 @@ class SleepWatcherApp(App):
                 self.pref_enable_video = bool(updated.get("enable_video", True))
                 self.pref_save_video = bool(updated.get("save_video_clips", True))
                 self.pref_enable_baseline = bool(updated.get("enable_baseline_recording", True))
+                self.pref_enable_sound_activity = bool(updated.get("enable_sound_activity", True))
                 self._update_mode_badge(updated.get("default_record_mode", "event"))
             finally:
                 self._syncing_settings = False
