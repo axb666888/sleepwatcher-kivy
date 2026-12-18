@@ -293,3 +293,20 @@ def test_wav_fallback_contract():
     assert 'plan["media_kind"]' in st_text and "media_mime(rel)" in st_text
     # pyjnius 1.7 不会自动装箱 int，ContentValues.put 必须显式传 Java 包装对象
     assert "def content_values_put" in st_text and "java.lang.Integer" in st_text
+
+
+def test_baseline_recording_contract():
+    """完整性兜底：默认配置必须开启底稿，存储层必须有独立索引。"""
+    from storage_manager import DEFAULT_CONFIG, sanitize_config
+    assert DEFAULT_CONFIG["enable_baseline_recording"] is True
+    assert DEFAULT_CONFIG["baseline_segment_seconds"] == 5
+    cfg = sanitize_config({})
+    assert cfg["enable_baseline_recording"] is True
+    storage_text = (ROOT / "storage_manager.py").read_text(encoding="utf-8")
+    assert "baseline_clips" in storage_text
+    assert "def attach_baseline_clip" in storage_text
+    recorder_text = (ROOT / "recorder.py").read_text(encoding="utf-8")
+    assert "class BaselineRecorder" in recorder_text
+    assert "BASELINE_SEGMENT_SECONDS" in recorder_text
+    # 底稿不得占用事件片段序号空间
+    assert "_next_segment_no_locked" in recorder_text

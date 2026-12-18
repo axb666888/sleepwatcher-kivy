@@ -45,6 +45,8 @@ DEFAULT_CONFIG = {
     "enable_audio": True,
     "enable_video": True,
     "save_video_clips": True,
+    "enable_baseline_recording": True,
+    "baseline_segment_seconds": 5,
     "default_record_mode": "event",
 }
 CONFIG_KEYS = tuple(DEFAULT_CONFIG.keys())
@@ -127,9 +129,16 @@ def sanitize_config(raw: Optional[dict], base: Optional[dict] = None) -> dict:
         except (TypeError, ValueError):
             pass
     for key in ("enable_speech_transcribe", "save_media", "enable_audio",
-                "enable_video", "save_video_clips"):
+                "enable_video", "save_video_clips", "enable_baseline_recording"):
         if key in raw:
             result[key] = _parse_bool(raw[key], result[key])
+    if "baseline_segment_seconds" in raw:
+        try:
+            result["baseline_segment_seconds"] = int(
+                _clamp(int(float(raw["baseline_segment_seconds"])), 1, 60)
+            )
+        except (TypeError, ValueError):
+            pass
     if "default_record_mode" in raw:
         mode = str(raw["default_record_mode"]).strip().lower()
         if mode in RECORD_MODES:
@@ -407,6 +416,7 @@ class StorageManager:
             "next_clip_index": 1,
             "events": [],
             "clips": [],
+            "baseline_clips": [],
         }
 
     def _normalize_day(self, raw: dict, date_str: str) -> dict:
@@ -444,6 +454,21 @@ class StorageManager:
                 clip["event_id"] = str(item["event_id"])
             clips.append(clip)
         base["clips"] = clips
+        base["baseline_clips"] = []
+        for item in raw.get("baseline_clips") or []:
+            if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+                continue
+            kind = item.get("kind")
+            if kind not in ("baseline_audio", "baseline_video"):
+                continue
+            base["baseline_clips"].append({
+                "path": item["path"],
+                "kind": kind,
+                "start_ts": _safe_float(item.get("start_ts")),
+                "end_ts": _safe_float(item.get("end_ts")),
+                "size_bytes": int(item.get("size_bytes") or 0),
+            })
+        base["baseline_clips"].sort(key=lambda c: (c.get("start_ts") or 0.0, c["path"]))
         derived_next = 1
         for clip in clips:
             derived_next = max(derived_next, _clip_index_from_name(clip["path"]) + 1)
@@ -675,6 +700,36 @@ class StorageManager:
                         break
             self.save_day(day)
             return updated_event
+
+    def attach_baseline_clip(self, date_str: str, clip: dict) -> Optional[dict]:
+        """登记一段全程底稿（与事件切片分离，删除事件时不受影响）。"""
+        path = clip.get("path")
+        if not isinstance(path, str) or clip.get("kind") not in ("baseline_audio", "baseline_video"):
+            return None
+        with self._lock:
+            day = self.load_day(date_str)
+            if day is None:
+                return None
+            base = day.setdefault("baseline_clips", [])
+            clean = {
+                "path": path,
+                "kind": clip["kind"],
+                "start_ts": _safe_float(clip.get("start_ts")),
+                "end_ts": _safe_float(clip.get("end_ts")),
+                "size_bytes": int(clip.get("size_bytes") or 0),
+            }
+            base = [c for c in base if c.get("path") != path]
+            base.append(clean)
+            base.sort(key=lambda c: (c.get("start_ts") or 0.0, c["path"]))
+            day["baseline_clips"] = base
+            day["updated_at"] = self.clock()
+            self.save_day(day)
+            return clean
+
+    def baseline_clips(self, day: dict) -> list[dict]:
+        """返回按开始时间排序的底稿片段（只读副本）。"""
+        items = (day or {}).get("baseline_clips") or []
+        return [dict(c) for c in sorted(items, key=lambda c: (c.get("start_ts") or 0.0, c.get("path", "")))]
 
     def reserve_clip_path(self, date_str: str, prefix: str = "clip", event_type: str = "", ext: str = "webm"):
         """为片段分配唯一相对路径，并持久化递增序号。"""

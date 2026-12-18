@@ -50,6 +50,8 @@ CONTINUOUS_GRACE_SECONDS = 2.5
 FFMPEG_TIMEOUT_SECONDS = 30.0
 ENCODE_TIMEOUT_SECONDS = 45.0
 DEFAULT_ASSETS_DIR = Path(__file__).resolve().parent / "assets"
+BASELINE_SEGMENT_SECONDS = 300.0
+BASELINE_MIN_SECONDS = 10.0
 
 
 class RecorderError(RuntimeError):
@@ -1270,6 +1272,222 @@ class ContinuousRecorder:
             pass
 
 
+
+
+# =========================================================================== 全程底稿录制（兜底）
+class BaselineRecorder:
+    """与事件检测无关的全程底稿：低码率 WAV + 低帧率 AVI 分片。
+
+    不依赖 FFmpeg、不依赖任何识别结果；即使漏检也能回听/回看整段。
+    由 Recorder 门面并行驱动，不改动已验证的事件/连续录制器内部逻辑。
+    """
+
+    def __init__(self, storage, day_date: str, config: dict, fps: float = 7.0,
+                 on_error=None, clock=time.time, root=None):
+        self.storage = storage
+        self.date_str = day_date
+        self.config = dict(config or {})
+        self.clock = clock
+        self.fps = max(1.0, float(fps))
+        self.on_error = on_error
+        self.root = Path(root) if root else Path(storage.root)
+        self.tmp_dir = self.root / "tmp"
+        self.enabled = bool(self.config.get("enable_baseline_recording", True)) and bool(
+            self.config.get("save_media", True)
+        )
+        self.audio_enabled = bool(self.config.get("enable_audio", True))
+        self.video_enabled = bool(self.config.get("enable_video", True)) and bool(
+            self.config.get("save_video_clips", True)
+        )
+        seg = self.config.get("baseline_segment_seconds", 5)
+        try:
+            self.segment_seconds = max(1.0, min(60.0, float(seg))) * 60.0
+        except (TypeError, ValueError):
+            self.segment_seconds = 300.0
+        self._lock = threading.RLock()
+        self._active = False
+        self._seg_start = 0.0
+        self._seg_end = 0.0
+        self._wav_writer = None
+        self._audio_tmp = None
+        self._audio_abs = None
+        self._audio_rel = None
+        self._segment_no = 0
+        self._video_frames: list[bytes] = []
+
+    # --------------------------------------------------------- 生命周期
+    def start_session(self, started_at=None):
+        with self._lock:
+            self._active = bool(self.enabled)
+            if not self._active:
+                return
+            self._seg_start = float(started_at if started_at is not None else self.clock())
+            self._seg_end = self._seg_start
+            self._segment_index = 0
+            self._reset_segment()
+
+    def stop_session(self, ended_at=None):
+        with self._lock:
+            if not self._active:
+                return
+            self._active = False
+            self._flush_segment_locked()
+
+    def close(self):
+        try:
+            self.stop_session()
+        except Exception:
+            pass
+
+    # ---------------------------------------------------------- 媒体推送
+    def push_audio(self, pcm: bytes, ts_start: float, ts_end: float):
+        if not pcm:
+            return
+        with self._lock:
+            if not self._active or not self.audio_enabled or self._wav_writer is None:
+                return
+            try:
+                self._wav_writer.writeframes(pcm)
+            except Exception as exc:
+                self._report_error(f"底稿音频写入失败: {exc}")
+                return
+            self._seg_end = max(self._seg_end, float(ts_end))
+            self._rotate_if_due_locked(float(ts_end))
+
+    def push_video(self, jpeg: bytes, ts_start: float, ts_end=None):
+        if not jpeg or jpeg[:2] != b"\xff\xd8":
+            return
+        with self._lock:
+            if not self._active or not self.video_enabled:
+                return
+            self._video_frames.append(bytes(jpeg))
+            self._seg_end = max(self._seg_end, float(ts_end or ts_start))
+            self._rotate_if_due_locked(float(ts_end or ts_start))
+
+    # ---------------------------------------------------------- 分片写盘
+    def _next_segment_no_locked(self) -> int:
+        """底稿使用独立序号空间，不占用事件片段的 next_clip_index。"""
+        clips_dir = self.storage.clips_dir(self.date_str)
+        clips_dir.mkdir(parents=True, exist_ok=True)
+        day = self.storage.load_day(self.date_str) or {}
+        used = {c.get("path") for c in (day.get("clips") or [])}
+        used |= {c.get("path") for c in (day.get("baseline_clips") or [])}
+        while True:
+            self._segment_index += 1
+            if not any(
+                f"baseline_{self._segment_index:04d}." in str(p) for p in used
+            ) and not any(clips_dir.glob(f"baseline_{self._segment_index:04d}.*")):
+                return self._segment_index
+
+    def _base_path(self, no: int, ext: str):
+        filename = f"baseline_{no:04d}.{ext}"
+        return f"clips/{filename}", self.storage.clips_dir(self.date_str) / filename
+
+    def _reset_segment(self):
+        self._video_frames = []
+        self._wav_writer = None
+        self._audio_tmp = None
+        self._audio_abs = None
+        self._audio_rel = None
+        self._segment_no = self._next_segment_no_locked()
+        if not self.audio_enabled:
+            return
+        try:
+            self.tmp_dir.mkdir(parents=True, exist_ok=True)
+            rel, abs_path = self._base_path(self._segment_no, "wav")
+            tmp = self.tmp_dir / f"baseline_{uuid.uuid4().hex}.wav"
+            writer = wave.open(str(tmp), "wb")
+            writer.setnchannels(1)
+            writer.setsampwidth(2)
+            writer.setframerate(SAMPLE_RATE)
+            self._wav_writer = writer
+            self._audio_tmp = tmp
+            self._audio_abs = abs_path
+            self._audio_rel = rel
+        except Exception as exc:
+            self._report_error(f"底稿音频分片启动失败: {exc}")
+
+    def _rotate_if_due_locked(self, newest_ts: float):
+        if newest_ts - self._seg_start < self.segment_seconds:
+            return
+        self._flush_segment_locked()
+        self._seg_start = newest_ts
+        self._seg_end = newest_ts
+        if self._active:
+            self._reset_segment()
+
+    def _flush_segment_locked(self):
+        span = self._seg_end - self._seg_start
+        if span < BASELINE_MIN_SECONDS:
+            self._discard_segment_locked()
+            return
+        writer = self._wav_writer
+        if writer is not None:
+            try:
+                writer.close()
+            except Exception as exc:
+                self._report_error(f"底稿音频分片收尾失败: {exc}")
+            try:
+                if self._audio_tmp and self._audio_abs and self._audio_tmp.is_file():
+                    os.replace(str(self._audio_tmp), str(self._audio_abs))
+                    self._attach({
+                        "path": self._audio_rel, "kind": "baseline_audio",
+                        "start_ts": self._seg_start, "end_ts": self._seg_end,
+                        "size_bytes": int(self._audio_abs.stat().st_size),
+                    })
+            except Exception as exc:
+                self._report_error(f"底稿音频分片保存失败: {exc}")
+        frames = [f for f in self._video_frames if f]
+        self._video_frames = []
+        if frames and self.video_enabled:
+            try:
+                rel, abs_path = self._base_path(self._segment_no, "avi")
+                info = write_mjpeg_avi(abs_path, frames, fps=self.fps)
+                if info.get("size_bytes", 0) < 512:
+                    raise RecorderError("底稿视频分片为空")
+                self._attach({
+                    "path": rel, "kind": "baseline_video",
+                    "start_ts": self._seg_start, "end_ts": self._seg_end,
+                    "size_bytes": int(abs_path.stat().st_size),
+                })
+            except Exception as exc:
+                self._report_error(f"底稿视频分片保存失败: {exc}")
+        self._wav_writer = None
+        self._audio_tmp = None
+
+    def _discard_segment_locked(self):
+        writer = self._wav_writer
+        if writer is not None:
+            try:
+                writer.close()
+            except Exception:
+                pass
+        if self._audio_tmp:
+            try:
+                self._audio_tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+        self._wav_writer = None
+        self._audio_tmp = None
+        self._video_frames = []
+
+    def _attach(self, clip: dict):
+        attach = getattr(self.storage, "attach_baseline_clip", None)
+        if callable(attach):
+            attach(self.date_str, clip)
+        else:
+            day = self.storage.load_day(self.date_str)
+            if isinstance(day, dict):
+                day.setdefault("baseline_clips", []).append(clip)
+                self.storage.save_day(day)
+
+    def _report_error(self, message: str):
+        if callable(self.on_error):
+            try:
+                self.on_error(message)
+            except Exception:
+                pass
+
 # =========================================================================== 录制门面
 class Recorder:
     """按模式选择 EventClipRecorder / ContinuousRecorder，并向控制器暴露统一接口。"""
@@ -1293,6 +1511,13 @@ class Recorder:
             self._impl = ContinuousRecorder(storage, day_date, config, **kwargs)
         self.on_clip_ready = on_clip_ready
         self.on_error = on_error
+        self._baseline = BaselineRecorder(
+            storage, day_date, config, fps=fps, on_error=on_error, clock=clock, root=root
+        )
+
+    @property
+    def baseline_enabled(self) -> bool:
+        return bool(getattr(self._baseline, "enabled", False))
 
     @property
     def pre_buffer_seconds(self) -> float:
@@ -1307,27 +1532,34 @@ class Recorder:
             self._impl.start_session(started_at)
         else:
             self._impl.start_session(started_at)
+        self._baseline.start_session(started_at)
 
     def push_audio(self, pcm: bytes, ts_start: float, ts_end: float):
         self._impl.push_audio(pcm, ts_start, ts_end)
+        self._baseline.push_audio(pcm, ts_start, ts_end)
 
     def push_video(self, jpeg: bytes, ts_start: float, ts_end: Optional[float] = None):
         self._impl.push_video(jpeg, ts_start, ts_end)
+        self._baseline.push_video(jpeg, ts_start, ts_end)
 
     def trigger_event(self, event: dict, is_new: bool = True):
         if self.mode == "event":
             self._impl.trigger_event(event, is_new=is_new)
 
     def stop_session(self, ended_at: Optional[float] = None):
+        self._baseline.stop_session(ended_at)
         return self._impl.stop_session(ended_at)
 
     def set_pre_buffer(self, seconds: float):
         self._impl.set_pre_buffer(seconds)
 
     def close(self):
-        closer = getattr(self._impl, "close", None)
-        if callable(closer):
-            closer()
+        try:
+            self._baseline.close()
+        finally:
+            closer = getattr(self._impl, "close", None)
+            if callable(closer):
+                closer()
 
 
 def _close_on_exit(recorder):
@@ -1339,7 +1571,7 @@ def _close_on_exit(recorder):
 
 __all__ = [
     "Recorder", "RecorderError", "MediaRingBuffer", "MediaUnit",
-    "EventClipRecorder", "ContinuousRecorder", "locate_ffmpeg_binary",
+    "EventClipRecorder", "ContinuousRecorder", "BaselineRecorder", "locate_ffmpeg_binary",
     "probe_ffmpeg", "ffmpeg_available", "build_clip_encode_command",
     "build_continuous_encode_command",
 ]

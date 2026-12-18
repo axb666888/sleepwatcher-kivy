@@ -2160,6 +2160,7 @@ class SettingsScreen(Screen):
         ids.audio_switch.active = bool(config.get("enable_audio", True))
         ids.video_switch.active = bool(config.get("enable_video", True))
         ids.video_clip_switch.active = bool(config.get("save_video_clips", True))
+        ids.baseline_switch.active = bool(config.get("enable_baseline_recording", True))
 
 
 # =========================================================================== App
@@ -2181,6 +2182,7 @@ class SleepWatcherApp(App):
     engine_notice = StringProperty("全本地离线 · 开始监测后加载本地模型")
     engine_notice_color = ListProperty(hex_rgb(COLORS["muted"]))
     sound_state_text = StringProperty("当前声学：--")
+    baseline_status_text = StringProperty("底稿：未开始")
     preview_hint = StringProperty("开始监测后显示摄像头预览")
     preview_hint_color = ListProperty(hex_rgb(COLORS["muted"]))
     preview_badge_text = StringProperty("视频预览")
@@ -2230,6 +2232,7 @@ class SleepWatcherApp(App):
     pref_enable_audio = BooleanProperty(True)
     pref_enable_video = BooleanProperty(True)
     pref_save_video = BooleanProperty(True)
+    pref_enable_baseline = BooleanProperty(True)
     storage_used_text = StringProperty("SleepWatcher 已用 --")
     storage_free_text = StringProperty("设备可用空间 --")
     storage_detail_text = StringProperty("")
@@ -2387,6 +2390,7 @@ class SleepWatcherApp(App):
             self.pref_enable_audio = bool(config.get("enable_audio", True))
             self.pref_enable_video = bool(config.get("enable_video", True))
             self.pref_save_video = bool(config.get("save_video_clips", True))
+            self.pref_enable_baseline = bool(config.get("enable_baseline_recording", True))
             self._update_mode_badge(config.get("default_record_mode", "event"))
         finally:
             self._syncing_settings = False
@@ -2436,6 +2440,7 @@ class SleepWatcherApp(App):
                 self.pref_enable_audio = bool(updated.get("enable_audio", True))
                 self.pref_enable_video = bool(updated.get("enable_video", True))
                 self.pref_save_video = bool(updated.get("save_video_clips", True))
+                self.pref_enable_baseline = bool(updated.get("enable_baseline_recording", True))
                 self._update_mode_badge(updated.get("default_record_mode", "event"))
             finally:
                 self._syncing_settings = False
@@ -2826,6 +2831,17 @@ class SleepWatcherApp(App):
         self.turn_count = str(stats.get("turn_count", 0))
         self.elapsed_text = _fmt_hms(summary.get("ended_at", 0) - summary.get("started_at", 0))
         self.sound_state_text = "当前声学：--"
+        baseline_count = 0
+        date_for_base = summary.get("date")
+        if date_for_base:
+            try:
+                baseline_count = len(self.storage.baseline_clips(self.storage.load_day(date_for_base)))
+            except Exception:
+                baseline_count = 0
+        if baseline_count:
+            self.baseline_status_text = f"底稿：已保存 {baseline_count} 段（可回听回看）"
+        else:
+            self.baseline_status_text = "底稿：本次未产生（时长过短或已关闭）"
         self.preview_hint = "开始监测后显示摄像头预览"
         self.preview_hint_color = hex_rgb(COLORS["muted"])
         self.preview_badge_text = "视频预览"
@@ -2859,6 +2875,13 @@ class SleepWatcherApp(App):
             )
         elif summary.get("error"):
             self.show_modal("保存提示", f"停止时部分数据可能未完整保存：\n{summary['error']}")
+        elif reason == "user" and not (summary.get("events") or []) and baseline_count:
+            self.show_modal(
+                "监测已结束",
+                "本次未识别到打鼾 / 梦话 / 翻身事件，属于正常情况（安静环境不会误报）。\n\n"
+                f"全程底稿已保存 {baseline_count} 段，可在报告页按时间回听回看；"
+                "也能导出后自行分析。",
+            )
 
     # ------------------------------------------------------------- 进程回调（UI 线程）
     def on_waveform_update(self, levels):
@@ -2969,6 +2992,13 @@ class SleepWatcherApp(App):
             except Exception:
                 free = 0
             self._update_remaining_estimate(free)
+            baseline_on = bool(getattr(self.controller.recorder, "baseline_enabled", False))
+            if not baseline_on:
+                self.baseline_status_text = "底稿：已关闭（漏检不保留原始数据）"
+            elif phase == "calibrating":
+                self.baseline_status_text = "底稿：校准后开始写入"
+            else:
+                self.baseline_status_text = "底稿：录制中 · 每 5 分钟落盘"
             if phase == "running" and self.controller.media_start_ts is not None and not self._stop_in_progress:
                 self._timeline_end = max(self._timeline_end, now)
                 try:
