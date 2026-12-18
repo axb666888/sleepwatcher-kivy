@@ -193,3 +193,35 @@ def test_ui_contract_for_baseline_observability():
     assert "pref_enable_baseline" in main_text
     # 零事件但底稿存在时必须显式提示
     assert "未识别到打鼾" in main_text and "全程底稿已保存" in main_text
+
+
+def test_baseline_video_sampled_at_low_fps(tmp_path):
+    """底稿视频必须低帧率抽帧，避免 5 分钟全帧缓存导致手机 OOM。"""
+    from recorder import BASELINE_VIDEO_FPS
+    assert BASELINE_VIDEO_FPS <= 2.0
+    storage = StorageManager(tmp_path)
+    storage.start_session("event", 1000.0, date_str="2026-12-18")
+    base = BaselineRecorder(storage, "2026-12-18", _cfg(), root=tmp_path)
+    base.start_session(1000.0)
+    # 10 秒内推 100 帧（10fps），底稿只应保留约 10 帧
+    for i in range(100):
+        base.push_video(make_jpeg(seed=i), 1000.0 + i * 0.1)
+    assert len(base._video_frames) <= 12, f"sampled frames: {len(base._video_frames)}"
+    base.close()
+
+
+
+def test_baseline_video_sampled_at_low_fps(tmp_path):
+    """底稿视频必须低帧率抽帧，避免 5 分钟全帧缓存导致手机 OOM。"""
+    from recorder import BASELINE_VIDEO_FPS
+    assert BASELINE_VIDEO_FPS <= 2.0
+    storage = StorageManager(tmp_path)
+    storage.start_session("event", 1000.0, date_str="2026-12-18")
+    base = BaselineRecorder(storage, "2026-12-18", _cfg(), root=tmp_path)
+    base.start_session(1000.0)
+    # 10 秒内推 100 帧（10fps），底稿只应保留约 10 帧
+    for i in range(100):
+        base.push_video(make_jpeg(seed=i), 1000.0 + i * 0.1)
+    assert len(base._video_frames) <= 12, f"sampled frames: {len(base._video_frames)}"
+    base.close()
+

@@ -52,6 +52,8 @@ ENCODE_TIMEOUT_SECONDS = 45.0
 DEFAULT_ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 BASELINE_SEGMENT_SECONDS = 300.0
 BASELINE_MIN_SECONDS = 10.0
+# 底稿视频只做 1fps 抽帧回看：5 分钟约 300 帧（几 MB），避免手机内存爆炸
+BASELINE_VIDEO_FPS = 1.0
 
 
 class RecorderError(RuntimeError):
@@ -1314,6 +1316,7 @@ class BaselineRecorder:
         self._audio_rel = None
         self._segment_no = 0
         self._video_frames: list[bytes] = []
+        self._last_video_ts = 0.0
 
     # --------------------------------------------------------- 生命周期
     def start_session(self, started_at=None):
@@ -1360,9 +1363,16 @@ class BaselineRecorder:
         with self._lock:
             if not self._active or not self.video_enabled:
                 return
+            stamp = float(ts_start)
+            # 1fps 抽帧：距上一帧不足 1 秒就跳过，避免 5 分钟缓存上千帧导致手机 OOM
+            if self._video_frames and stamp - self._last_video_ts < (1.0 / BASELINE_VIDEO_FPS) - 1e-6:
+                return
+            if len(self._video_frames) >= 600:
+                self._rotate_if_due_locked(stamp)
             self._video_frames.append(bytes(jpeg))
-            self._seg_end = max(self._seg_end, float(ts_end or ts_start))
-            self._rotate_if_due_locked(float(ts_end or ts_start))
+            self._last_video_ts = stamp
+            self._seg_end = max(self._seg_end, float(ts_end or stamp))
+            self._rotate_if_due_locked(float(ts_end or stamp))
 
     # ---------------------------------------------------------- 分片写盘
     def _next_segment_no_locked(self) -> int:
@@ -1385,6 +1395,7 @@ class BaselineRecorder:
 
     def _reset_segment(self):
         self._video_frames = []
+        self._last_video_ts = 0.0
         self._wav_writer = None
         self._audio_tmp = None
         self._audio_abs = None
@@ -1442,7 +1453,7 @@ class BaselineRecorder:
         if frames and self.video_enabled:
             try:
                 rel, abs_path = self._base_path(self._segment_no, "avi")
-                info = write_mjpeg_avi(abs_path, frames, fps=self.fps)
+                info = write_mjpeg_avi(abs_path, frames, fps=BASELINE_VIDEO_FPS)
                 if info.get("size_bytes", 0) < 512:
                     raise RecorderError("底稿视频分片为空")
                 self._attach({
