@@ -225,3 +225,29 @@ def test_baseline_video_sampled_at_low_fps(tmp_path):
     assert len(base._video_frames) <= 12, f"sampled frames: {len(base._video_frames)}"
     base.close()
 
+
+
+def test_report_page_exposes_baseline_playback():
+    """报告页必须能直接回放底稿，否则零事件的整夜数据用户拿不到。"""
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    main_text = (root / "main.py").read_text(encoding="utf-8")
+    report_kv = (root / "ui" / "report.kv").read_text(encoding="utf-8")
+    assert "def play_baseline" in main_text
+    assert "baseline_clips" in main_text
+    assert "底稿音频" in report_kv and "底稿视频" in report_kv
+    assert "play_baseline('audio'" in report_kv
+    assert "play_baseline('video'" in report_kv
+
+
+def test_report_page_exposes_baseline_playback():
+    """报告页必须能直接回放底稿，否则零事件的整夜数据用户拿不到。"""
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    main_text = (root / "main.py").read_text(encoding="utf-8")
+    report_kv = (root / "ui" / "report.kv").read_text(encoding="utf-8")
+    assert "def play_baseline" in main_text
+    assert "baseline_clips" in main_text
+    assert "底稿音频" in report_kv and "底稿视频" in report_kv
+    assert "play_baseline('audio'" in report_kv
+    assert "play_baseline('video'" in report_kv

@@ -228,6 +228,22 @@
                         size: dp(66), dp(26)
                         on_release: app.report_screen.toggle_select_all()
 
+                # ---- 全程底稿回放（零事件也能回听回看） ----
+                BoxLayout:
+                    size_hint_y: None
+                    height: dp(30)
+                    spacing: dp(6)
+                    GhostButton:
+                        text: '底稿音频'
+                        font_size: '11sp'
+                        size_hint_x: 0.5
+                        on_release: app.report_screen.play_baseline('audio', autoplay=True)
+                    GhostButton:
+                        text: '底稿视频'
+                        font_size: '11sp'
+                        size_hint_x: 0.5
+                        on_release: app.report_screen.play_baseline('video', autoplay=True)
+
                 # ---- 事件列表（动态生成） ----
                 BoxLayout:
                     id: events_box

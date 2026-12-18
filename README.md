@@ -18,7 +18,7 @@ Android 本地离线睡眠监测 App（Python 3.11 + Kivy + 本地 TFLite + whis
 - **双录制模式（单选）**：
   - **模式 A · 事件触发**：音频/视频内存环形预缓冲（1~5s 可配）→ 事件触发后写出「预缓冲 + 触发后 5s」独立 `.webm`（VP8 + Opus），安静时不写视频。**无 FFmpeg 时自动降级为纯 Python WAV**：每个事件写一条 16kHz/单声道/PCM16 `.wav` 并回填 `media_path`。**开启「保存视频片段」时**同一事件的 JPEG 帧另行封装为纯 Python 的 MJPEG/AVI（`video_clips.py` 手写 RIFF/AVI 容器），回填 `video_media_path`，不依赖任何外部二进制；可在报告页点「视频」回放、导出与删除。
   - **模式 B · 整夜连续**：单个 FFmpeg 进程持续写一条 `.webm`（视频 MJPEG 走 stdin、音频 PCM 走 `127.0.0.1` 临时 TCP，两路使用一致的起始时间轴）；事件只写入 JSON 标记，不切分视频。**无 FFmpeg 时降级为一条连续 WAV**。报告页按扩展名自动选择后端：`.webm` 走 Kivy core video（ffpyplayer 纹理），`.wav` 走 `audio_player.py` 的独立音频后端（Android 用 `android.media.MediaPlayer`，桌面/降级用 Kivy SDL2），并绘制真实 WAV 波形与播放进度。
-- **全程底稿（完整性兜底）**：无论事件检测是否命中，监测全程持续写一条低码率 WAV + 低帧率 MJPEG/AVI，默认每 5 分钟分片落盘，写入 `baseline_clips` 独立索引（不占事件片段序号，删除事件不受影响）。漏检时原始音视频仍完整保留，可在报告页按时间回听回看；设置页可关闭。监测页实时显示底稿状态，零事件停止时明确提示「底稿已保存」。
+- **全程底稿（完整性兜底）**：无论事件检测是否命中，监测全程持续写一条低码率 WAV + 低帧率 MJPEG/AVI，默认每 5 分钟分片落盘，写入 `baseline_clips` 独立索引（不占事件片段序号，删除事件不受影响）。漏检时原始音视频仍完整保留，报告页新增「底稿音频 / 底稿视频」按钮可直接回放（多次点击轮换各分片）；设置页可关闭。监测页实时显示底稿状态，零事件停止时明确提示「底稿已保存」。
 - **存储管理**：App 私有目录按 `data/YYYY-MM-DD/` 存放 `events.json` 与 `clips/`；原子写入；损坏元数据自动隔离（`events.corrupt.*.json`）；可关闭媒体保存；自动清理（3/7/14/30 天或关闭）；剩余空间预估；可用空间低于 80 MB 时自动停止并提示。
 - **四个页面**：
   1. 监测主页：状态/模式/统计 → 摄像头预览 → 滚动波形 + 体动曲线 + 时间标尺 → 横向时间轴色块 → 灵敏度滑块 → 开始/停止、报告、设置。
@@ -50,7 +50,7 @@ sleepwatcher/
 │   ├── whisper/                # ggml-tiny-q5_1.bin（需自行放入）
 │   ├── ffmpeg-android/arm64-v8a/  # libffmpeg.so, libwhisper.so（需自行放入）
 │   └── fonts/                  # 内置 Noto Sans SC 字体 + OFL 许可证
-├── tests/                      # 120 个 pytest 用例（存储/事件/管线/FFmpeg 录制/WAV 回放/视频片段/删除/方向/Camera2/Android 契约/CI）
+├── tests/                      # 122 个 pytest 用例（存储/事件/管线/FFmpeg 录制/WAV 回放/视频片段/删除/方向/Camera2/Android 契约/CI）
 ├── config.yaml
 ├── requirements.txt            # PC 依赖
 ├── buildozer.spec              # Android 打包配置
@@ -73,7 +73,7 @@ cd sleepwatcher
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 pip install pytest
-python -m pytest -q            # 120 passed
+python -m pytest -q            # 122 passed
 python main.py                 # 启动桌面窗口调试
 ```
 
@@ -260,7 +260,7 @@ default_record_mode: "event"   # event / continuous
 - **非医疗设备**；不能替代多导睡眠监测（PSG）或专业建议。鼾声/梦话/翻身识别为启发式/轻量模型结果，存在漏报误报。
 - 开源仓库默认**不含**训练权重与 Android 二进制（见 `assets/README.md`）；需要自备满足契约的模型/二进制才能获得完整 AI、录制与转写能力。`CED-tiny` 公开权重为 527 类 AudioSet，需要微调导出为 4 类；官方 `pose_landmarker_lite.task` 是多模型任务包，不能直接当单模型 `pose.tflite`。
 - 无资产时 App 会自动降级（启发式音频 / 帧差体动 / 无梦话文本 / **媒体保存为 WAV 音频片段**），并在监测页底部如实提示。
-- 本机（Windows 11）已实际验证：120 项 pytest（含真实 FFmpeg 编码模式 A/B、无 FFmpeg 的 WAV 降级、WAV 回放与导出契约）、Kivy 桌面端真实启动/10 秒校准/停止、WAV 音频回放闭环（波形/播放/暂停/拖动/重播/结束）、导出、历史趋势与设置页。
+- 本机（Windows 11）已实际验证：122 项 pytest（含真实 FFmpeg 编码模式 A/B、无 FFmpeg 的 WAV 降级、WAV 回放与导出契约）、Kivy 桌面端真实启动/10 秒校准/停止、WAV 音频回放闭环（波形/播放/暂停/拖动/重播/结束）、导出、历史趋势与设置页。
 - **真机（2209129SC / 6c00c97c）已验证**：`AudioRecord` 真实采集、启发式声学分类（speech/snore 概率输出）、事件写入、WAV 片段落盘与媒体回填、WAV 回放与 MediaStore 导出、Camera2 真实预览出画（640×480、`实时预览`/低光增强、帧差体动曲线）、MJPEG/AVI 片段在报告页「视频」按钮解码回放、崩溃日志为空。**#31 追加验证**：设置页「音频监测 / 视频监测 / 保存视频片段」三开关分别生效——仅视频时日志只有 `Camera2` 且不再索要麦克风权限，仅音频时只有 `AudioRecord 读线程启动` 与 `声学诊断` 且完全无 `Camera2`；关闭「保存视频片段」后低阈值（3.6）下 35s 内产生 3 个 `turn` 事件但 `video_media_path` 均为 `None`、clips 索引与 AVI 文件数不变（只预览不落盘）；报告页勾选 1 条事件→「删除选中」→「确认删除」后 events/clips/文件同步 50→49，`clip_0001_snore.wav` 与事件一并移除；帧差减去全局均值后静止环境 35s 内 0 次误判 `turn`（#30 同期为数十次）。**仍待补齐**：TFLite/whisper.cpp/Android FFmpeg 外部资产（目前为启发式音频 + 帧差体动 + WAV 片段）；MIUI 等 ROM 在系统播放器占用音频时会把后台录音静音，需保持 App 前台或配置后台白名单。
 - **CI 缓存曾导致方向修复「看似提交、实则未打包」并已修复**：#31 之前 `CameraBridge.java` 的 `rotation()` / `computeRotation()` 始终没进 `classes*.dex`（`dexdump` 确认），pyjnius 调用抛异常被 `except` 吞掉，日志恒为 `方向补偿 0°`。根因是 p4a 复用缓存 dist 跳过 `recipe.build_arch()`，Gradle 编译缓存里的旧 Java；已由 `Sync local Java bridges into cached dist` 步骤修复（见「构建常见问题」）。#32 因同步目标写成 `src/main/java/org/sleepwatcher/` 触发 `duplicate class`，#33 改为 `src/main/java/sleepwatcher/org/sleepwatcher/` 后构建成功。
 - **#33 真机方向验收通过**：`dexdump` 显示 `classes4.dex` 的 `CameraBridge` 已含 `rotation` 字段、`rotation()`、`computeRotation(Context, CameraCharacteristics)I` 与 `SENSOR_ORIENTATION`；启动日志为 `Camera2 采集已启动: 640x480 方向补偿 90°` 与 `首个摄像头帧到达: 640x480 -> 480x640`，实时预览中显示器/键盘/桌面全部正立；新落盘 `clip_0054_turn.avi` 经 ffprobe 为 `mjpeg/MJPG 480x640 7fps 57 帧 8.14s`，抽帧同样正立（#30 的同场景片段为侧躺 `640x480`）。音视频同开时同一事件同时产出 `clip_0053_turn.wav` 与 `clip_0054_turn.avi`，报告页「视频」回放触发 ffpyplayer `yuv420p -> rgba` 逐帧解码。

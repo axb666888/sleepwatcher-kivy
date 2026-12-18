@@ -2016,6 +2016,59 @@ class ReportScreen(Screen):
             return
         self.load(self.day, plan, focus_event_id=event_id, autoplay=autoplay, preserve_selection=True)
 
+    def play_baseline(self, kind: str = "audio", autoplay: bool = True):
+        """回放全程底稿（与事件无关的原始记录），零事件时也能回听回看整夜。"""
+        app = self.app
+        if not self.day or not self.date_str:
+            return
+        if self.plan and self.plan.get("recording"):
+            app.show_modal("监测进行中", "停止监测并完成媒体写入后即可回放底稿。")
+            return
+        want = "baseline_video" if kind == "video" else "baseline_audio"
+        clips = [
+            c for c in app.storage.baseline_clips(self.day)
+            if c.get("kind") == want and c.get("path")
+        ]
+        if not clips:
+            app.show_modal(
+                "暂无底稿",
+                "本次监测没有生成底稿片段。可能时长过短（少于 10 秒）或已在设置页关闭「全程底稿」。",
+            )
+            return
+        focus = max(0, min(len(clips) - 1, getattr(self, "_baseline_index", {}).get(kind, 0)))
+        clip = clips[focus]
+        abs_path = app.storage.resolve_media(self.date_str, clip["path"])
+        if not abs_path.is_file():
+            app.show_modal("底稿文件缺失", "该底稿文件不存在或已被清理。")
+            return
+        plan = {
+            "date": self.date_str,
+            "mode": self.day.get("record_mode", "event"),
+            "available": True,
+            "recording": False,
+            "media_field": "media_path",
+            "media_path": clip["path"],
+            "media_kind": "video" if want == "baseline_video" else "audio",
+            "abs_path": str(abs_path),
+            "base_ts": float(clip.get("start_ts") or 0.0),
+            "duration": max(0.0, float(clip.get("end_ts") or 0.0) - float(clip.get("start_ts") or 0.0)),
+            "events": [],
+            "kind": want,
+            "index": focus,
+            "total": len(clips),
+        }
+        if not self.ids.player.supports(plan["media_kind"]):
+            app.show_modal("播放器不可用", "当前环境缺少媒体解码 Provider，无法回放底稿。")
+            return
+        if not hasattr(self, "_baseline_index"):
+            self._baseline_index = {}
+        self._baseline_index[kind] = (focus + 1) % len(clips)
+        self.load(self.day, plan, autoplay=autoplay, preserve_selection=True)
+        self.report_player_hint = (
+            f"底稿 {focus + 1}/{len(clips)} · "
+            + ("视频 AVI · 1fps 抽帧" if kind == "video" else "音频 WAV · 16kHz")
+        )
+
     def _on_seek(self, fraction: float):
         if not self.plan or not self.plan.get("available"):
             return
