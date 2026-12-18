@@ -3086,7 +3086,8 @@ class SleepWatcherApp(App):
         try:
             if free_bytes is None:
                 free_bytes = self.storage.stats()["free"]
-            seconds = self.storage.estimated_recording_seconds(mode, free_bytes)
+            baseline_on = bool(getattr(self.controller.recorder, "baseline_enabled", False))
+            seconds = self.storage.estimated_recording_seconds(mode, free_bytes, baseline_on)
         except Exception:
             free_bytes, seconds = 0, 0
         new_text = _fmt_remaining(seconds, free_bytes)

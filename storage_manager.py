@@ -57,6 +57,7 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 MIN_FREE_BYTES = 80 * 1024 * 1024
 # 预估码率：连续录制约 320k 视频 + 32k 音频 + 封装开销；事件模式按约 1/3 占空比
 ESTIMATED_KBPS = {"continuous": 420.0, "event": 140.0}
+BASELINE_ESTIMATED_KBPS = 286.0  # 全程底稿：WAV 256kbps + AVI 1fps 约 30kbps
 VIDEO_BITRATE_KBPS = 320
 AUDIO_BITRATE_KBPS = 32
 
@@ -968,11 +969,16 @@ class StorageManager:
             "reserve": MIN_FREE_BYTES,
         }
 
-    def estimated_recording_seconds(self, mode: str = "event", free_bytes: Optional[float] = None) -> float:
+    def estimated_recording_seconds(self, mode: str = "event", free_bytes: Optional[float] = None,
+                                    baseline_enabled: bool = False) -> float:
         if free_bytes is None:
             free_bytes = self.stats()["free"]
         usable = max(0.0, float(free_bytes) - MIN_FREE_BYTES)
         kbps = ESTIMATED_KBPS.get(mode, ESTIMATED_KBPS["event"])
+        # 全程底稿与事件/连续录制并行写盘：WAV 16kHz/单声道/PCM16 ≈ 256kbps，
+        # AVI 1fps 抽帧 ≈ 30kbps。真机实测每段 5 分钟约 9.6MB，与 286kbps 吻合。
+        if baseline_enabled:
+            kbps += BASELINE_ESTIMATED_KBPS
         return usable / max(1.0, kbps * 1000.0 / 8.0)
 
     def is_storage_low(self) -> bool:

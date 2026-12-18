@@ -142,3 +142,13 @@ def test_ui_contract():
     assert 'startswith("sa_")' in main_text
     assert 'etype == "sound"' in main_text
     assert "id: sound_activity_switch" in settings_kv
+
+
+def test_remaining_estimate_accounts_for_baseline(tmp_path):
+    storage = StorageManager(tmp_path)
+    free = 10 * 1024 ** 3  # 10GB
+    without = storage.estimated_recording_seconds('continuous', free, baseline_enabled=False)
+    with_base = storage.estimated_recording_seconds('continuous', free, baseline_enabled=True)
+    assert with_base < without, "开启底稿后预计可录时长必须缩短"
+    # 10GB / 706kbps ≈ 31 小时，不再是虚高的 99h+
+    assert with_base < 40 * 3600
