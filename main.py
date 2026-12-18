@@ -2689,8 +2689,9 @@ class SleepWatcherApp(App):
             self.engine_notice_color = hex_rgb(COLORS["muted"])
             return
         audio_model = status.get("audio_model")
-        if audio_model in ("ced_tiny", "custom"):
-            parts.append("音频 CED-Tiny")
+        if audio_model in ("ced_tiny", "yamnet", "custom"):
+            label = "音频 YAMNet" if audio_model == "yamnet" else "音频 CED-Tiny"
+            parts.append(label)
         elif audio_model:
             parts.append("音频 备用信号识别")
             warn = True

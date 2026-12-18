@@ -369,3 +369,17 @@ def test_yamnet_model_bundled_and_preferred():
     assert "SNORE_IDS" in text and "38" in text.split("SNORE_IDS")[1][:60]
     # 启发式仍存在但仅作最终降级
     assert "HeuristicAudioClassifier" in text
+
+
+def test_yamnet_not_treated_as_fallback_notice():
+    """YAMNet 是真模型，UI 不能把它误标成「备用信号识别」。"""
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert '"yamnet"' in main_text and "音频 YAMNet" in main_text
+    assert 'audio_model in ("ced_tiny", "yamnet", "custom")' in main_text
+
+
+def test_yamnet_not_treated_as_fallback_notice():
+    """YAMNet 是真模型，UI 不能把它误标成「备用信号识别」。"""
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert '"yamnet"' in main_text and "音频 YAMNet" in main_text
+    assert 'audio_model in ("ced_tiny", "yamnet", "custom")' in main_text
