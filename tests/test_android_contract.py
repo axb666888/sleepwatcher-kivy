@@ -310,3 +310,29 @@ def test_baseline_recording_contract():
     assert "BASELINE_SEGMENT_SECONDS" in recorder_text
     # 底稿不得占用事件片段序号空间
     assert "_next_segment_no_locked" in recorder_text
+
+
+def test_baseline_native_compatibility():
+    """底稿必须能在 Android 上纯 Python 运行：不依赖 FFmpeg、不用 jarray。"""
+    recorder_text = (ROOT / "recorder.py").read_text(encoding="utf-8")
+    cls = recorder_text[recorder_text.index("class BaselineRecorder"):]
+    cls = cls[:cls.index("\nclass Recorder")]
+    assert "wave.open" in cls  # 标准库 WAV
+    assert "write_mjpeg_avi" in cls  # 纯 Python AVI
+    assert "locate_ffmpeg_binary" not in cls  # 不探测/不依赖外部二进制
+    assert "jarray" not in cls
+    # 1fps 抽帧避免手机 OOM
+    assert "BASELINE_VIDEO_FPS" in cls
+
+
+def test_baseline_native_compatibility():
+    """底稿必须能在 Android 上纯 Python 运行：不依赖 FFmpeg、不用 jarray。"""
+    recorder_text = (ROOT / "recorder.py").read_text(encoding="utf-8")
+    cls = recorder_text[recorder_text.index("class BaselineRecorder"):]
+    cls = cls[:cls.index("\nclass Recorder")]
+    assert "wave.open" in cls  # 标准库 WAV
+    assert "write_mjpeg_avi" in cls  # 纯 Python AVI
+    assert "locate_ffmpeg_binary" not in cls  # 不探测/不依赖外部二进制
+    assert "jarray" not in cls
+    # 1fps 抽帧避免手机 OOM
+    assert "BASELINE_VIDEO_FPS" in cls
