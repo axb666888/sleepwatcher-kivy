@@ -7,7 +7,7 @@ Android 本地离线睡眠监测 App（Python 3.11 + Kivy + 本地 TFLite + whis
 
 ## 功能清单
 
-- **采集**：麦克风 16 kHz 流式 PCM、摄像头低帧率（7 fps）预览 + 低光 gamma 增强；音频/视频使用同一系统时钟打时间戳。Android 摄像头走 `ci/recipes/camerabridge` 的 `CameraBridge.java`（Camera2 + `ImageReader` 拿 YUV_420_888 → NV21），由 `camera_bridge.py` 转成 BGR 帧并按 `SENSOR_ORIENTATION` 做方向补偿（App 固定竖屏，Kivy/SDL 的 `PythonActivity` 声明为 landscape，其 `getDefaultDisplay().getRotation()` 会虚报 90° 而抵消传感器角度，故不参与计算），绕过 p4a OpenCV 无 java bindings 的 videoio。设置页可分别开关「音频监测」「视频监测」「保存视频片段」，只开一路时另一路不启动。
+- **采集**：麦克风 16 kHz 流式 PCM、摄像头低帧率（7 fps）预览 + 低光 gamma 增强；音频/视频使用同一系统时钟打时间戳。音频事件识别默认使用内置的 Google YAMNet 模型（`assets/tflite/yamnet.tflite`，Apache-2.0），把 521 个真实声学类别映射到 silence/noise/snore/speech，避免启发式规则把任何低频声都误判成鼾声；无模型时才降级到启发式算法。Android 摄像头走 `ci/recipes/camerabridge` 的 `CameraBridge.java`（Camera2 + `ImageReader` 拿 YUV_420_888 → NV21），由 `camera_bridge.py` 转成 BGR 帧并按 `SENSOR_ORIENTATION` 做方向补偿（App 固定竖屏，Kivy/SDL 的 `PythonActivity` 声明为 landscape，其 `getDefaultDisplay().getRotation()` 会虚报 90° 而抵消传感器角度，故不参与计算），绕过 p4a OpenCV 无 java bindings 的 videoio。设置页可分别开关「音频监测」「视频监测」「保存视频片段」，只开一路时另一路不启动。
 - **10 秒环境校准**：启动监测前采集环境底噪，计算噪声门限用于降噪与降低误报；校准期间不产生事件、不写媒体。
 - **音频 AI 管线**：
   - CED-tiny TFLite 4 分类（`silence / noise / snore / speech`），置信阈值可调（默认 0.6）；缺失模型时降级为频谱/周期性启发式。
@@ -52,7 +52,7 @@ sleepwatcher/
 │   ├── whisper/                # ggml-tiny-q5_1.bin（需自行放入）
 │   ├── ffmpeg-android/arm64-v8a/  # libffmpeg.so, libwhisper.so（需自行放入）
 │   └── fonts/                  # 内置 Noto Sans SC 字体 + OFL 许可证
-├── tests/                      # 136 个 pytest 用例（存储/事件/管线/FFmpeg 录制/WAV 回放/视频片段/删除/方向/Camera2/Android 契约/CI）
+├── tests/                      # 141 个 pytest 用例（存储/事件/管线/FFmpeg 录制/WAV 回放/视频片段/删除/方向/Camera2/Android 契约/CI）
 ├── config.yaml
 ├── requirements.txt            # PC 依赖
 ├── buildozer.spec              # Android 打包配置
@@ -75,7 +75,7 @@ cd sleepwatcher
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 pip install pytest
-python -m pytest -q            # 136 passed
+python -m pytest -q            # 141 passed
 python main.py                 # 启动桌面窗口调试
 ```
 
@@ -98,6 +98,7 @@ python -m pytest -q
 - `test_storage.py`：配置边界、会话与事件 JSON、片段保留、清理、周趋势、容量预估、CSV/媒体导出、模式 A/B 回放计划。
 - `test_pipelines.py`：转写清洗、启发式分类（鼾声/语音/噪声/静音）、log-mel、阈值生效、连续两窗打鼾、增量+最终转写、无效文本丢弃、模型缺失降级。
 - `test_motion.py`：低光增强、关键点位移中位数与单点抖动过滤、帧差分数、连续 3 帧确认、无摄像头/推理失败的降级。
+- `test_pipelines.py`：YAMNet 521→4 类映射正确性（人声/噪声/纯音不误判鼾声）、分类器优先级、非 521 输出拒绝。
 - `test_sound_activity.py`：声音活动窗口合并/静音与事件过滤/中文标签/存储自愈/回放标记/CSV 导出/UI 契约。
 - `test_baseline_recording.py`：零事件底稿留存、分片滚动、独立序号、删除事件不影响底稿、连续模式无 FFmpeg 视频兜底、UI 可观测性契约。
 - `test_recorder.py`：环形缓冲、FFmpeg 命令构造、真实 FFmpeg 的模式 A 片段（音视频/纯音频）、模式 B 连续录制（音视频/无摄像头纯音频）、FFmpeg 缺失降级。
@@ -263,7 +264,7 @@ default_record_mode: "event"   # event / continuous
 - **非医疗设备**；不能替代多导睡眠监测（PSG）或专业建议。鼾声/梦话/翻身识别为启发式/轻量模型结果，存在漏报误报。
 - 开源仓库默认**不含**训练权重与 Android 二进制（见 `assets/README.md`）；需要自备满足契约的模型/二进制才能获得完整 AI、录制与转写能力。`CED-tiny` 公开权重为 527 类 AudioSet，需要微调导出为 4 类；官方 `pose_landmarker_lite.task` 是多模型任务包，不能直接当单模型 `pose.tflite`。
 - 无资产时 App 会自动降级（启发式音频 / 帧差体动 / 无梦话文本 / **媒体保存为 WAV 音频片段**），并在监测页底部如实提示。
-- 本机（Windows 11）已实际验证：136 项 pytest（含真实 FFmpeg 编码模式 A/B、无 FFmpeg 的 WAV 降级、WAV 回放与导出契约）、Kivy 桌面端真实启动/10 秒校准/停止、WAV 音频回放闭环（波形/播放/暂停/拖动/重播/结束）、导出、历史趋势与设置页。
+- 本机（Windows 11）已实际验证：141 项 pytest（含真实 FFmpeg 编码模式 A/B、无 FFmpeg 的 WAV 降级、WAV 回放与导出契约）、Kivy 桌面端真实启动/10 秒校准/停止、WAV 音频回放闭环（波形/播放/暂停/拖动/重播/结束）、导出、历史趋势与设置页。
 - **真机（2209129SC / 6c00c97c）已验证**：`AudioRecord` 真实采集、启发式声学分类（speech/snore 概率输出）、事件写入、WAV 片段落盘与媒体回填、WAV 回放与 MediaStore 导出、Camera2 真实预览出画（640×480、`实时预览`/低光增强、帧差体动曲线）、MJPEG/AVI 片段在报告页「视频」按钮解码回放、崩溃日志为空。**#31 追加验证**：设置页「音频监测 / 视频监测 / 保存视频片段」三开关分别生效——仅视频时日志只有 `Camera2` 且不再索要麦克风权限，仅音频时只有 `AudioRecord 读线程启动` 与 `声学诊断` 且完全无 `Camera2`；关闭「保存视频片段」后低阈值（3.6）下 35s 内产生 3 个 `turn` 事件但 `video_media_path` 均为 `None`、clips 索引与 AVI 文件数不变（只预览不落盘）；报告页勾选 1 条事件→「删除选中」→「确认删除」后 events/clips/文件同步 50→49，`clip_0001_snore.wav` 与事件一并移除；帧差减去全局均值后静止环境 35s 内 0 次误判 `turn`（#30 同期为数十次）。**仍待补齐**：TFLite/whisper.cpp/Android FFmpeg 外部资产（目前为启发式音频 + 帧差体动 + WAV 片段）；MIUI 等 ROM 在系统播放器占用音频时会把后台录音静音，需保持 App 前台或配置后台白名单。
 - **CI 缓存曾导致方向修复「看似提交、实则未打包」并已修复**：#31 之前 `CameraBridge.java` 的 `rotation()` / `computeRotation()` 始终没进 `classes*.dex`（`dexdump` 确认），pyjnius 调用抛异常被 `except` 吞掉，日志恒为 `方向补偿 0°`。根因是 p4a 复用缓存 dist 跳过 `recipe.build_arch()`，Gradle 编译缓存里的旧 Java；已由 `Sync local Java bridges into cached dist` 步骤修复（见「构建常见问题」）。#32 因同步目标写成 `src/main/java/org/sleepwatcher/` 触发 `duplicate class`，#33 改为 `src/main/java/sleepwatcher/org/sleepwatcher/` 后构建成功。
 - **#33 真机方向验收通过**：`dexdump` 显示 `classes4.dex` 的 `CameraBridge` 已含 `rotation` 字段、`rotation()`、`computeRotation(Context, CameraCharacteristics)I` 与 `SENSOR_ORIENTATION`；启动日志为 `Camera2 采集已启动: 640x480 方向补偿 90°` 与 `首个摄像头帧到达: 640x480 -> 480x640`，实时预览中显示器/键盘/桌面全部正立；新落盘 `clip_0054_turn.avi` 经 ffprobe 为 `mjpeg/MJPG 480x640 7fps 57 帧 8.14s`，抽帧同样正立（#30 的同场景片段为侧躺 `640x480`）。音视频同开时同一事件同时产出 `clip_0053_turn.wav` 与 `clip_0054_turn.avi`，报告页「视频」回放触发 ffpyplayer `yuv420p -> rgba` 逐帧解码。

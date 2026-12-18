@@ -349,3 +349,23 @@ def test_sound_activity_android_contract():
     assert tracker.is_activity('silence', {'silence': 0.95}) is False
     storage_text = (ROOT / "storage_manager.py").read_text(encoding="utf-8")
     assert "sound_activity" in storage_text and "upsert_sound_activity" in storage_text
+
+
+def test_yamnet_model_bundled_and_preferred():
+    """声音识别必须用 YAMNet 真模型，禁止退化为误判严重的启发式规则。"""
+    from pathlib import Path
+    root = ROOT
+    # 模型必须随仓库提交（开箱即用，不要求用户手动放）
+    assert (root / "assets" / "tflite" / "yamnet.tflite").is_file()
+    assert (root / "assets" / "tflite" / "yamnet.tflite").stat().st_size > 1_000_000
+    # buildozer 必须打包 tflite
+    spec = (root / "buildozer.spec").read_text(encoding="utf-8")
+    assert "tflite" in spec.split("source.include_exts")[1].split("\n")[0]
+    # 分类器优先级：YAMNet → CED → 启发式
+    text = (root / "pipeline_audio.py").read_text(encoding="utf-8")
+    assert "YamnetMapperClassifier" in text
+    assert "yamnet.tflite" in text
+    # 映射只把明确鼾声类算 snore，其余归 noise/speech/silence
+    assert "SNORE_IDS" in text and "38" in text.split("SNORE_IDS")[1][:60]
+    # 启发式仍存在但仅作最终降级
+    assert "HeuristicAudioClassifier" in text

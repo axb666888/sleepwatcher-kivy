@@ -9,7 +9,7 @@ package.name = sleepwatcher
 package.domain = org
 
 source.dir = .
-source.include_exts = py,kv,yaml,json,tflite,task,bin,so,ttf,otf,md,txt,png
+source.include_exts = py,kv,yaml,json,tflite,task,bin,so,ttf,otf,md,txt,png,csv
 # tests 与开发期数据不进 APK；FFmpeg/whisper 二进制由 native libs 通道打包，不重复进 assets
 source.exclude_dirs = tests, ci, .git, .github, .workbuddy, __pycache__, bin, data, exports, logs, tmp, .pytest_cache, _preview
 source.exclude_patterns = assets/ffmpeg-android/arm64-v8a/*.so, assets/ffmpeg-android/arm64-v8a/*.a

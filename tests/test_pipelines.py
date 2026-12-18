@@ -132,6 +132,107 @@ def test_heuristic_classifier_clear_cases():
     assert HeuristicAudioClassifier.classify(b"\x00\x00", gate)["silence"] == 1.0
 
 
+# --------------------------------------------------------------------------- YAMNet 映射
+def _fake_yamnet_output(snore=0.0, speech=0.0, silence=0.0, noise=0.0, other=0.0):
+    """构造 [521] 的 YAMNet 风格输出，覆盖关键类别索引。"""
+    y = np.zeros(521, dtype=np.float64)
+    y[38] = snore * 1.0            # Snoring
+    y[41] = snore * 0.3            # Snort
+    y[36] = snore * 0.2            # Breathing
+    y[0] = speech * 1.0            # Speech
+    y[2] = speech * 0.4            # Conversation
+    y[12] = speech * 0.3           # Whispering
+    y[494] = silence * 1.0         # Silence
+    y[507] = noise * 1.0           # Noise
+    y[508] = noise * 0.5           # Environmental noise
+    y[514] = noise * 0.4           # White noise
+    if other > 0:
+        y[132] = other * 1.0       # Music（低频但非鼾声）
+        y[495] = other * 0.5       # Sine wave
+    return y
+
+
+class _FakeYamnet:
+    source = "yamnet"
+
+    def __init__(self):
+        self.runner = None
+
+    def classify(self, pcm, gate_rms=0.0):
+        # 绕过 TFLite，直接测映射逻辑
+        from pipeline_audio import YamnetMapperClassifier
+        return YamnetMapperClassifier._map(self, _fake_yamnet_output(), gate_rms)
+
+
+def test_yamnet_map_snore_only_when_snoring():
+    from pipeline_audio import YamnetMapperClassifier
+    mapper = YamnetMapperClassifier.__new__(YamnetMapperClassifier)
+    # 真实鼾声 → snore
+    probs = mapper._map(_fake_yamnet_output(snore=0.9), gate_rms=0.0)
+    assert max(probs, key=probs.get) == "snore" and probs["snore"] > 0.5
+    # 人声 → speech（不再误判为 snore）
+    probs = mapper._map(_fake_yamnet_output(speech=0.9), gate_rms=0.0)
+    assert max(probs, key=probs.get) == "speech"
+    assert probs["snore"] < 0.2, f"人声被误判为鼾声: {probs}"
+    # 音乐/纯音（低频但有别于鼾声）→ noise，不是 snore
+    probs = mapper._map(_fake_yamnet_output(other=0.9), gate_rms=0.0)
+    assert max(probs, key=probs.get) == "noise"
+    assert probs["snore"] < 0.2
+    # 静音 → silence
+    probs = mapper._map(_fake_yamnet_output(silence=0.9), gate_rms=0.0)
+    assert max(probs, key=probs.get) == "silence"
+    # 概率归一化
+    assert sum(probs.values()) == pytest.approx(1.0, abs=1e-6)
+
+
+def test_yamnet_map_rejects_low_frequency_non_snore():
+    """核心回归：低频非鼾声（如纯音/音乐）绝不能判成 snore。"""
+    from pipeline_audio import YamnetMapperClassifier
+    mapper = YamnetMapperClassifier.__new__(YamnetMapperClassifier)
+    # other=音乐+纯音，没有任何 snore 类别信号
+    probs = mapper._map(_fake_yamnet_output(other=0.8, noise=0.1), gate_rms=0.0)
+    assert probs["snore"] < 0.3, f"低频非鼾声被误判: {probs}"
+    # 噪声也不能判成 snore
+    probs = mapper._map(_fake_yamnet_output(noise=0.9), gate_rms=0.0)
+    assert max(probs, key=probs.get) == "noise" and probs["snore"] < 0.2
+
+
+def test_yamnet_classifier_reject_wrong_output_shape(tmp_path):
+    """非 521 输出的模型应被拒绝，触发降级而非崩溃。"""
+    from pipeline_audio import YamnetMapperClassifier, TFLiteUnavailable
+    fake = tmp_path / "bad.tflite"
+    fake.write_bytes(b"0" * 128)
+    with pytest.raises(TFLiteUnavailable):
+        YamnetMapperClassifier(fake)
+
+
+def test_audio_pipeline_prefers_yamnet(monkeypatch, tmp_path):
+    """初始化时应优先选 YAMNet，其次 CED，最后启发式。"""
+    import pipeline_audio
+    from pipeline_audio import HeuristicAudioClassifier, YamnetMapperClassifier, CedTinyClassifier
+
+    captured = {}
+
+    def fake_yamnet_init(self, path):
+        captured["yamnet"] = path
+
+    def fake_ced_init(self, path):
+        raise pipeline_audio.TFLiteUnavailable("no ced")
+
+    monkeypatch.setattr(YamnetMapperClassifier, "__init__", fake_yamnet_init)
+    monkeypatch.setattr(CedTinyClassifier, "__init__", fake_ced_init)
+    # 构造一个最小 pipeline，只检查分类器选择
+    from pipeline_audio import AudioPipeline
+    import os
+    assets = tmp_path / "assets"
+    (assets / "tflite").mkdir(parents=True)
+    (assets / "tflite" / "yamnet.tflite").write_bytes(b"0" * 64)
+    # 用 fake source 避免真实录音
+    src = FakeAudioSource([pcm_silence(0.1)])
+    pipe = AudioPipeline({"audio_conf_threshold": 0.6}, root=tmp_path, assets_dir=assets, source=src)
+    assert "yamnet" in captured and "yamnet.tflite" in str(captured["yamnet"])
+
+
 def test_log_mel_shape_and_range():
     extractor = LogMelExtractor(64, 101)
     feats = extractor.transform(pcm_snore(1.0))

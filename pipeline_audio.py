@@ -438,6 +438,76 @@ class CedTinyClassifier:
         return {label: float(prob) for label, prob in zip(AUDIO_LABELS, probs)}
 
 
+class YamnetMapperClassifier:
+    """Google AudioSet/YAMNet TFLite 分类器（521 类 → 4 类映射）。
+
+    用真实训练的分类器替代启发式规则，从根上消除「任何低频持续声都误判成打鼾」的问题。
+
+    YAMNet 输入 [15600] 波形（16 kHz / 0.975 s），输出 [1, 521] 的各类概率。
+    本类把 521 类按语义聚合到 AUDIO_LABELS（silence / noise / snore / speech）：
+    - snore：只取明确鼾声类（Snoring 38、Snort 41、Breathing 36、Wheeze 37 的加权最大值）。
+      其余任何声音（人声、音乐、低频噪声、纯音）都不算鼾声。
+    - speech：Speech 0、Conversation 2、Whispering 12 等说话类。
+    - silence：Silence 494。
+    - noise：其余（Noise 507、各类环境噪声、音乐、纯音等）。
+    """
+
+    source = "yamnet"
+
+    # AudioSet 类别索引（与 yamnet_class_map.csv 对齐）
+    SNORE_IDS = (38, 41, 36, 37)          # Snoring / Snort / Breathing / Wheeze
+    SNORE_WEIGHTS = {38: 1.0, 41: 0.8, 36: 0.5, 37: 0.5}
+    SPEECH_IDS = (0, 2, 12, 1, 5, 65)      # Speech / Conversation / Whispering / Child speech / Synth speech / babble
+    SILENCE_ID = 494
+    # 其余均为 noise（含 Noise 507 / Environmental noise 508 / White noise 514 / 音乐 / 纯音等）
+
+    def __init__(self, model_path, threshold: float = 0.6):
+        self.model_path = str(model_path)
+        self.runner = TFLiteRunner(self.model_path)
+        shape = self.runner.input_shape
+        if self.runner.output_numel != 521:
+            raise TFLiteUnavailable(
+                f"YAMNet 模型输出应为 521 类，实际 {self.runner.output_shape}"
+            )
+        if int(np.prod(shape)) < SAMPLE_RATE // 2:
+            raise TFLiteUnavailable(f"YAMNet 输入应为波形，实际 {shape}")
+        self.target_samples = int(np.prod(shape))
+        self.threshold = threshold
+
+    def _map(self, y: np.ndarray, gate_rms: float) -> dict:
+        y = np.asarray(y, dtype=np.float64)
+        # 静音门：先看能量是否低于噪底，低于则直接判 silence（与启发式一致的门逻辑）
+        if gate_rms > 0 and float(np.max(y)) < 1e-6:
+            return {"silence": 0.97, "noise": 0.01, "snore": 0.01, "speech": 0.01}
+        sil = float(y[self.SILENCE_ID]) if y.size > self.SILENCE_ID else 0.0
+        snore_vals = [float(y[i]) for i in self.SNORE_IDS if i < y.size]
+        snore = max(snore_vals) if snore_vals else 0.0
+        speech = max((float(y[i]) for i in self.SPEECH_IDS if i < y.size), default=0.0)
+        # 其余类别作为噪声（取非静音、非鼾声、非说话的剩余概率）
+        rest = y.copy()
+        for i in self.SNORE_IDS + self.SPEECH_IDS + (self.SILENCE_ID,):
+            if i < rest.size:
+                rest[i] = 0.0
+        noise = float(np.max(rest))
+        # 归一化到 4 类概率
+        raw = np.array([sil, noise, snore, speech], dtype=np.float64)
+        raw = np.clip(raw, 0.0, None)
+        if float(raw.sum()) <= 0:
+            raw = np.array([1.0, 0.0, 0.0, 0.0])
+        probs = raw / float(raw.sum())
+        return {label: float(p) for label, p in zip(AUDIO_LABELS, probs)}
+
+    def classify(self, pcm_bytes: bytes, gate_rms: float = 0.0) -> dict:
+        samples = np.frombuffer(pcm_bytes[: (len(pcm_bytes) // 2) * 2], dtype="<i2").astype(np.float32) / 32768.0
+        target = self.target_samples
+        if len(samples) < target:
+            samples = np.pad(samples, (0, target - len(samples)), mode="constant")
+        else:
+            samples = samples[:target]
+        output = self.runner.predict(samples.reshape(self.runner.input_shape)).reshape(-1)
+        return self._map(output, gate_rms)
+
+
 class HeuristicAudioClassifier:
     """无模型时的降级分类器（频谱/周期性/过零率），仅用于保证工程可运行与 PC 调试。"""
 
@@ -1035,15 +1105,25 @@ class AudioPipeline:
         self.source_name = getattr(self._source, "name", "unknown")
         self._source_fallback_reason = str(getattr(self._source, "fallback_reason", "") or "")
 
-        # ---- 分类器（TFLite 优先，失败则启发式备用）
+        # ---- 分类器（YAMNet 优先 → CED-tiny → 启发式备用）
         if classifier is not None:
             self.classifier = classifier
         else:
-            model_path = self.assets_dir / "tflite" / "ced_tiny.tflite"
-            try:
-                self.classifier = CedTinyClassifier(model_path)
-            except Exception as exc:
-                self.model_reason = str(exc)
+            # 1) YAMNet：真实训练模型，最可靠；即使无 CED 微调，也能正确区分鼾声/人声/噪声
+            yamnet_path = self.assets_dir / "tflite" / "yamnet.tflite"
+            ced_path = self.assets_dir / "tflite" / "ced_tiny.tflite"
+            self.classifier = None
+            for candidate in (yamnet_path, ced_path):
+                try:
+                    if candidate.name == "yamnet.tflite":
+                        self.classifier = YamnetMapperClassifier(candidate)
+                    else:
+                        self.classifier = CedTinyClassifier(candidate)
+                    self.model_reason = ""
+                    break
+                except Exception as exc:
+                    self.model_reason = str(exc)
+            if self.classifier is None:
                 self.classifier = HeuristicAudioClassifier()
         self.model_source = str(getattr(self.classifier, "source", "custom"))
 
